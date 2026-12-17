@@ -18,6 +18,7 @@ Every file we added or changed is listed below. When merging a new RustDesk rele
 | `flutter/macos/Runner/Info.plist` | Added `CFBundleDisplayName` "N3XRA Support" | Name in the Mac menu bar and Dock. |
 | `flutter/lib/desktop/pages/desktop_home_page.dart` | One import, plus one call `n3xraShowSupportTypeOnFirstRun(context)` in `initState` | Shows the first-run choice. |
 | `flutter/lib/desktop/pages/desktop_setting_page.dart` | Two imports; "Support type" card in General; `N3xraAboutCredit()` in About | Change the choice later; licence credit. |
+| `.gitmodules` | `libs/hbb_common` URL is `https://github.com/qjnbly-ui/hbb_common` (was `rustdesk/hbb_common`) | Our submodule commits live only in N3XRA's fork; builds must fetch from there. When merging upstream, keep this URL. |
 | Icons: `res/icon.png`, `res/mac-icon.png`, `res/32x32.png`, `res/64x64.png`, `res/128x128.png`, `res/128x128@2x.png`, `res/icon.ico`, `res/tray-icon.ico`, `flutter/windows/runner/resources/app_icon.ico`, `flutter/macos/Runner/AppIcon.icns` | Replaced with the N3XRA mark | Branding. Regenerate with `n3xra/brand/make-icons.sh`. |
 
 ## Added files
@@ -30,7 +31,7 @@ Every file we added or changed is listed below. When merging a new RustDesk rele
 | `flutter/assets/icon.png`, `flutter/assets/logo.png` | In-app icon and home-screen logo. RustDesk loads these when present. They're gitignored upstream (`*png`), so they're added with `git add -f`. |
 | `flutter/lib/n3xra/support_type.dart` | First-run choice dialog and the Settings card. Stores `n3xra-support-type` as a local option; sets `verification-method`. |
 | `flutter/lib/n3xra/about_credit.dart` | AGPL credit and links in About. |
-| `.github/workflows/n3xra-build.yml` | Unsigned Windows x64 and Mac builds, run by hand; signing off (`N3XRA_SIGN`). Renames `rustdesk.exe` to `N3XRA-Support.exe` and patches `build.py`'s `RustDesk.app` path at build time. |
+| `.github/workflows/n3xra-build.yml` | Unsigned Windows x64 and Mac builds on push to `n3xra/preset` (not doc-only pushes) or by hand; signing off (`N3XRA_SIGN`). Renames `rustdesk.exe` to `N3XRA-Support.exe` and patches `build.py`'s `RustDesk.app` path at build time. |
 
 ## Deliberately unchanged (and why)
 
@@ -41,4 +42,4 @@ Every file we added or changed is listed below. When merging a new RustDesk rele
 - **The Windows binary name** in `flutter/windows/CMakeLists.txt` (`rustdesk`) and `librustdesk.dll`. The workflow renames the exe instead; the dll name is looked up by `main.cpp`.
 - **`res/msi/Package/*.wxs`** still name RustDesk internally. `preprocess.py --app-name` handles the visible name. Check after the first MSI build.
 - **The Mac tray icons** (`res/mac-tray-*.png`), the About "Privacy Statement" and "Website" links, and the "Powered by RustDesk" link.
-- **Upstream workflows** in `.github/workflows/` are unchanged. On a fork, GitHub turns off scheduled workflows by default; check that push-triggered ones (`ci.yml`) are acceptable or disable them in the fork's settings.
+- **Upstream workflows** in `.github/workflows/` are unchanged. Their push triggers only fire on `master` or version tags, so pushing `n3xra/preset` runs only ours. GitHub turns off scheduled workflows on forks.

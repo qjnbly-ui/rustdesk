@@ -29,3 +29,12 @@ A dated log of changes and decisions, newest last. Add an entry for every change
 - **Docs:** added `n3xra/STATUS.md`, `HISTORY.md` and `CHANGES.md`, and rewrote `N3XRA.md`.
 - **Left for later:** bundle identifiers, the Mac tray icons, the About links, mobile. The reasons are in STATUS.md.
 - **Not done (needs Quentin's yes):** the public fork, the first build, the Mac certificate and Windows signing (about $10 a month). Nothing was pushed, installed or bought.
+
+## 2026-12-17: ready for the public fork
+- Quentin approved a public GitHub copy for free builds. His words, via the master chat: "If a public copy on GitHub is the best and still cheap, we can do that." The master chat creates the forks under `qjnbly-ui` and pushes them; this session didn't.
+- `.gitmodules` now points `libs/hbb_common` at `https://github.com/qjnbly-ui/hbb_common`.
+- The workflow now builds on every push to `n3xra/preset`, except doc-only changes. A newer push cancels an older running build.
+- Checked our whole diff against upstream for private data:
+  - Nothing private is committed: only the public server address and public key.
+  - The workflow names signing secrets, but those hold no values and stay off.
+  - Commits carry Quentin's name and email as author, and that becomes public on push.

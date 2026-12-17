@@ -3,7 +3,7 @@
 _Last updated 2026-12-17._
 
 ## Where we are
-The source changes for the first version are written and committed on `n3xra/preset`. **Nothing has been compiled or run yet.** This Mac has no build tools, so the first build will happen in GitHub Actions on a public fork, and that needs Quentin's yes.
+The source changes for the first version are written and committed on `n3xra/preset`. **Nothing has been compiled or run yet.** This Mac has no build tools. Quentin approved public forks for free builds on 2026-12-17. The master chat creates them under `qjnbly-ui` and pushes `n3xra/preset`. Each push then builds automatically. The repository is ready for that: the submodule points at the fork, and it holds nothing private.
 
 ## Done
 - **Server preset:** N3XRA's server (`34.3.107.192`) and its public key are built in.
@@ -18,7 +18,7 @@ The source changes for the first version are written and committed on `n3xra/pre
   - **Ongoing:** explains that the client sets a unique password themselves with the technician, and how to turn it off. It allows a permanent password but never sets one.
   - The choice can be changed in **Settings > General > Support type**.
 - **Credit:** Settings > About keeps RustDesk's copyright and licence and adds an AGPL credit. The home screen shows "Powered by RustDesk".
-- **Build workflow:** `.github/workflows/n3xra-build.yml`, which you run by hand. It builds unsigned Windows x64 and Mac (Apple Silicon and Intel). Its signing steps are present but switched off.
+- **Build workflow:** `.github/workflows/n3xra-build.yml`. It runs on every push to `n3xra/preset` (except doc-only pushes) or by hand. It builds unsigned Windows x64 and Mac (Apple Silicon and Intel). Its signing steps are present but switched off.
 
 ## Unverified until the first build
 1. **Compiling at all.** The Dart files are `flutter/lib/n3xra/*.dart` plus three small hooks, and the `src/lang.rs` line is in Rust. None of them has been compiled.
@@ -47,7 +47,7 @@ The source changes for the first version are written and committed on `n3xra/pre
 - **Language.** The new strings are English only. They don't go through the translation files.
 
 ## Next
-1. **Quentin's yes:** make the public forks and run the first build. That costs nothing.
+1. **Create the forks and push.** Quentin said yes on 2026-12-17, and the master chat does it. It costs nothing. See N3XRA.md > How to build.
 2. Fix whatever the first build reports, then test both choices on a real Windows PC and a Mac against the N3XRA server.
 3. Change the bundle ID to `com.n3xra.support`, and point the About links at N3XRA's privacy page.
 4. Signing (below), then put the downloads on `/remote-support/`.
@@ -55,7 +55,7 @@ The source changes for the first version are written and committed on `n3xra/pre
 ## Blockers and costs
 | Item | Needs | Cost |
 |---|---|---|
-| Public forks plus GitHub Actions builds | Quentin's yes | Free (public repositories) |
+| Public forks plus GitHub Actions builds | Approved 2026-12-17; the master chat creates them | Free (public repositories) |
 | Mac signing and notarization | A Developer ID Application certificate in the existing Apple Developer account, plus Quentin's yes | No new fee (the account is already paid) |
 | Windows signing | Microsoft Trusted Signing, plus Quentin's yes | About $10 a month |
 

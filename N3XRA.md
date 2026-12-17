@@ -22,11 +22,12 @@ RustDesk is licensed under the GNU AGPL-3.0, and so is our app. We must:
 
 This Mac has no build tools (no Rust, Flutter or vcpkg), so nothing has been compiled here yet.
 
-- **Plan: GitHub Actions on a public fork.** Free for public repositories.
-  1. Fork `rustdesk/rustdesk` and `rustdesk/hbb_common` into N3XRA's GitHub.
-  2. Push branch `n3xra/preset` to both, and point `.gitmodules` at the forked `hbb_common`.
-  3. Run **Actions > N3XRA Support build > Run workflow**.
-  4. Download the artifacts. Windows: the portable zip, exe and MSI. Mac: dmg files for Apple Silicon and Intel.
+- **GitHub Actions on public forks** under N3XRA's GitHub account `qjnbly-ui`. Free for public repositories. Quentin approved this on 2026-12-17.
+  1. Fork `rustdesk/hbb_common` to `qjnbly-ui/hbb_common`, and push its `n3xra/preset` branch. That holds commit `430f0c4`, which this repository pins.
+  2. Fork `rustdesk/rustdesk` to `qjnbly-ui/rustdesk`, and push `n3xra/preset`. `.gitmodules` already points at `https://github.com/qjnbly-ui/hbb_common`, so push the submodule first.
+  3. In the `rustdesk` fork, open the Actions tab and enable workflows. GitHub turns them off on new forks.
+  4. Every push to `n3xra/preset` runs **Build N3XRA Support**, except pushes that only change docs. It can also be run by hand under Actions.
+  5. Download the artifacts from the run page. Windows: the portable zip, exe and MSI. Mac: dmg files for Apple Silicon and Intel.
 - Builds are **unsigned**:
   - Windows SmartScreen warns about an unknown publisher.
   - On a Mac, the client right-clicks the app and chooses Open. Signing is in STATUS.md.

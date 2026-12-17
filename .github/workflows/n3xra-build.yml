@@ -1,6 +1,6 @@
 # N3XRA Support build (RustDesk 1.5.3 fork, AGPL).
 #
-# Builds, on manual trigger only:
+# Builds on every push to n3xra/preset (except doc-only changes) and on manual trigger:
 #   - Windows x86_64: portable folder (zipped by upload-artifact), self-extracting exe, MSI
 #   - macOS aarch64 and x86_64: dmg containing N3XRA-Support.app
 # Results are uploaded as workflow artifacts; nothing is published to a release.
@@ -10,7 +10,8 @@
 # about $10/month; Mac: a Developer ID from the existing Apple Developer account) and stay
 # off until those exist.
 #
-# Meant to run only on a public fork (free Actions minutes), and only after Quentin approves.
+# Runs on N3XRA's public fork (qjnbly-ui), where Actions minutes are free. Quentin approved
+# the public fork on 2026-12-17.
 #
 # Derived from flutter-build.yml; action SHAs, toolchain versions, vcpkg setup and build
 # commands are copied from there.
@@ -19,6 +20,18 @@ name: Build N3XRA Support
 
 on:
   workflow_dispatch:
+  push:
+    branches:
+      - n3xra/preset
+    paths-ignore:
+      - "*.md"
+      - "n3xra/*.md"
+      - "docs/**"
+
+# A newer push cancels an older build still running on the same branch.
+concurrency:
+  group: n3xra-build-${{ github.ref }}
+  cancel-in-progress: true
 
 env:
   N3XRA_SIGN: "false"
