@@ -1,0 +1,31 @@
+# N3XRA Support: history
+
+A dated log of changes and decisions, newest last. Add an entry for every change.
+
+## 2026-12-17: source cloned and server preset
+- Quentin: "get started on building our own self-built app based on RustDesk… I'm not trying to set this new app up. I'm just trying to build it and have it making progress."
+- Cloned RustDesk 1.5.3 (AGPL-3.0) here and made branch `n3xra/preset` in this repository and in `libs/hbb_common`.
+- `hbb_common` commit `da20f2b`: the default server is `34.3.107.192` with N3XRA's **public** key, and the app name is "N3XRA Support".
+- Commit `69f5291`: added `N3XRA.md`.
+
+## 2026-12-17: branding, first-run choice, credit, build workflow
+- Quentin: "Go ahead and build as much of the app as possible without having to pay anything… make progress and do that as good, but as quick, as possible." He also asked: "do you have good MD documents, tracking history, and where we are?"
+- **Decision: the internal name is `N3XRA-Support`, with no space.** The app name becomes:
+  - the Windows exe and service name;
+  - the Mac `.app` name and the LaunchAgent paths;
+  - the IPC paths;
+  - the `n3xra-support://` link scheme.
+
+  A space breaks the link scheme and the unquoted paths in RustDesk's Mac install scripts. On-screen text still shows "N3XRA Support": `src/lang.rs` turns the hyphen into a space.
+- **Name and metadata:**
+  - Windows version info: `Runner.rc`, `Cargo.toml`.
+  - Mac: `PRODUCT_NAME = N3XRA-Support` and `CFBundleDisplayName "N3XRA Support"`.
+- **Icons:** made from N3XRA's `MAINLOGO.png`, the "N" mark. We didn't use the retired `N3XRAlogoNEW.png`.
+- **First-run choice and Settings card:** in `flutter/lib/n3xra/support_type.dart`.
+  - One-time sets "one-time password only".
+  - Ongoing allows a permanent password but never sets one.
+- **About credit:** in `flutter/lib/n3xra/about_credit.dart`. RustDesk's own copyright block is unchanged.
+- **Build workflow:** `.github/workflows/n3xra-build.yml`, trimmed from upstream `flutter-build.yml`. It builds unsigned Windows x64 and Mac arm64/x64, with signing gated off by `N3XRA_SIGN`.
+- **Docs:** added `n3xra/STATUS.md`, `HISTORY.md` and `CHANGES.md`, and rewrote `N3XRA.md`.
+- **Left for later:** bundle identifiers, the Mac tray icons, the About links, mobile. The reasons are in STATUS.md.
+- **Not done (needs Quentin's yes):** the public fork, the first build, the Mac certificate and Windows signing (about $10 a month). Nothing was pushed, installed or bought.

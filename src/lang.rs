@@ -273,7 +273,8 @@ pub fn translate_locale(name: String, locale: &str) -> String {
             {
                 let app_name = crate::get_app_name();
                 if !app_name.contains("RustDesk") {
-                    s = s.replace("RustDesk", &app_name);
+                    // N3XRA: APP_NAME has no space because it names files, services and the URL scheme.
+                    s = s.replace("RustDesk", &app_name.replace('-', " "));
                 } else {
                     // https://github.com/rustdesk/rustdesk-server-pro/issues/845
                     // If app_name contains "RustDesk" (e.g., "RustDesk-Admin"), we need to avoid

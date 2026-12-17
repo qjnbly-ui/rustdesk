@@ -1,0 +1,62 @@
+# N3XRA Support: status
+
+_Last updated 2026-12-17._
+
+## Where we are
+The source changes for the first version are written and committed on `n3xra/preset`. **Nothing has been compiled or run yet.** This Mac has no build tools, so the first build will happen in GitHub Actions on a public fork, and that needs Quentin's yes.
+
+## Done
+- **Server preset:** N3XRA's server (`34.3.107.192`) and its public key are built in.
+- **Name:**
+  - The internal name is `N3XRA-Support`. It names files, Windows services, the Mac `.app` and the `n3xra-support://` link, so it can't contain a space.
+  - On-screen text shows "N3XRA Support", in every translation.
+  - Windows file details show "N3XRA Support".
+  - The Mac menu shows "N3XRA Support".
+- **Icons:** the N3XRA "N" mark is the icon for the Windows exe, the installer, the tray, the Mac app and the in-app logo. One script regenerates them all.
+- **First-run choice:** "One-time help" or "Ongoing support" (Mac and Windows desktop app).
+  - **One-time:** shows the ID and the one-time password with the instruction "Read these to your N3XRA technician, then click Accept when asked." It switches the app to one-time passwords only, so no permanent password can work.
+  - **Ongoing:** explains that the client sets a unique password themselves with the technician, and how to turn it off. It allows a permanent password but never sets one.
+  - The choice can be changed in **Settings > General > Support type**.
+- **Credit:** Settings > About keeps RustDesk's copyright and licence and adds an AGPL credit. The home screen shows "Powered by RustDesk".
+- **Build workflow:** `.github/workflows/n3xra-build.yml`, which you run by hand. It builds unsigned Windows x64 and Mac (Apple Silicon and Intel). Its signing steps are present but switched off.
+
+## Unverified until the first build
+1. **Compiling at all.** The Dart files are `flutter/lib/n3xra/*.dart` plus three small hooks, and the `src/lang.rs` line is in Rust. None of them has been compiled.
+2. **The first-run dialog.** How it looks, and that it appears once over the home screen.
+3. **Mac:**
+   - The app builds as `N3XRA-Support.app` with `PRODUCT_NAME = N3XRA-Support`.
+   - The workflow's step that points `build.py` at the new name works.
+   - The install step (LaunchAgent/LaunchDaemon) works with the new name.
+4. **Windows:**
+   - The workflow renames `rustdesk.exe` to `N3XRA-Support.exe`, and the portable service still starts.
+   - The MSI builds with `--app-name N3XRA-Support`. The MSI's `.wxs` and printer-driver names still say RustDesk inside and may need changes.
+5. **Icons:**
+   - They're plain resizes with a transparent background, made with `sips` and `iconutil`.
+   - The `.ico` files use PNG entries, which Windows Vista and later support.
+   - The home-screen logo's size and look haven't been checked.
+6. **The workflow** has never run. It's based on RustDesk's `flutter-build.yml` and only checked to be valid YAML.
+
+## Left as-is on purpose (see CHANGES.md)
+- **Bundle identifiers.** The Mac `com.carriez.rustdesk` and the package names are unchanged.
+  - Changing them touches the update checker and Mac permission handling.
+  - The catch: on a Mac that also has real RustDesk, the two apps share Screen Recording and Accessibility permissions.
+  - Change it to `com.n3xra.support` after the first build works.
+- **The Mac tray icons** (`res/mac-tray-*.png`) are still RustDesk's monochrome shape.
+- **The Privacy Statement and Website links** in About still go to rustdesk.com.
+- **Android, iPhone, Linux and web** are untouched and not built. The first-run choice is desktop only.
+- **Language.** The new strings are English only. They don't go through the translation files.
+
+## Next
+1. **Quentin's yes:** make the public forks and run the first build. That costs nothing.
+2. Fix whatever the first build reports, then test both choices on a real Windows PC and a Mac against the N3XRA server.
+3. Change the bundle ID to `com.n3xra.support`, and point the About links at N3XRA's privacy page.
+4. Signing (below), then put the downloads on `/remote-support/`.
+
+## Blockers and costs
+| Item | Needs | Cost |
+|---|---|---|
+| Public forks plus GitHub Actions builds | Quentin's yes | Free (public repositories) |
+| Mac signing and notarization | A Developer ID Application certificate in the existing Apple Developer account, plus Quentin's yes | No new fee (the account is already paid) |
+| Windows signing | Microsoft Trusted Signing, plus Quentin's yes | About $10 a month |
+
+Without signing, the app still works, but clients see an "unknown publisher" (Windows) or "unidentified developer" (Mac) warning.
