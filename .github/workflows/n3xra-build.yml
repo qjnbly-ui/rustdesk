@@ -5,10 +5,7 @@
 #   - macOS aarch64 and x86_64: dmg containing N3XRA-Support.app
 # Results are uploaded as workflow artifacts; nothing is published to a release.
 #
-# Builds are UNSIGNED. The signing / notarization steps are kept but switched off with
-# N3XRA_SIGN below; they need Quentin's certificates (Windows: Microsoft Trusted Signing,
-# about $10/month; Mac: a Developer ID from the existing Apple Developer account) and stay
-# off until those exist.
+# macOS builds are signed and notarized; Windows signing remains off.
 #
 # Runs on N3XRA's public fork (qjnbly-ui), where Actions minutes are free. Quentin approved
 # the public fork on 2026-12-17.
@@ -299,6 +296,8 @@ jobs:
           if-no-files-found: error
 
   build-for-macOS:
+    env:
+      N3XRA_SIGN: "true"
     name: ${{ matrix.job.target }}
     runs-on: ${{ matrix.job.os }}
     needs: [generate-bridge]
@@ -336,9 +335,7 @@ jobs:
         with:
           submodules: recursive
 
-      # The four signing steps below and "Codesign app and create signed dmg" are OFF until
-      # Quentin has a Developer ID certificate (from the existing Apple Developer account)
-      # and an App Store Connect API key for notarization.
+      # Import the Developer ID certificate before signing and notarizing.
       - name: Import the codesign cert
         if: env.N3XRA_SIGN == 'true' && env.MACOS_P12_BASE64 != null
         uses: apple-actions/import-codesign-certs@253ddeeac23f2bdad1646faac5c8c2832e800071 # v1
@@ -346,31 +343,13 @@ jobs:
           p12-file-base64: ${{ secrets.MACOS_P12_BASE64 }}
           p12-password: ${{ secrets.MACOS_P12_PASSWORD }}
           keychain: rustdesk
+          keychain-password: ${{ secrets.MACOS_P12_PASSWORD }}
 
       - name: Check sign and import sign key
         if: env.N3XRA_SIGN == 'true' && env.MACOS_P12_BASE64 != null
         run: |
           security default-keychain -s rustdesk.keychain
           security find-identity -v
-
-      - name: Import notarize key
-        if: env.N3XRA_SIGN == 'true' && env.MACOS_P12_BASE64 != null
-        uses: timheuer/base64-to-file@adaa40c0c581f276132199d4cf60afa07ce60eac # v1.2
-        with:
-          # https://gregoryszorc.com/docs/apple-codesign/stable/apple_codesign_rcodesign.html#notarizing-and-stapling
-          fileName: rustdesk.json
-          fileDir: ${{ github.workspace }}
-          encodedString: ${{ secrets.MACOS_NOTARIZE_JSON }}
-
-      - name: Install rcodesign tool
-        if: env.N3XRA_SIGN == 'true' && env.MACOS_P12_BASE64 != null
-        shell: bash
-        run: |
-          pushd /tmp
-          wget https://github.com/indygreg/apple-platform-rs/releases/download/apple-codesign%2F0.22.0/apple-codesign-0.22.0-macos-universal.tar.gz
-          tar -zxvf apple-codesign-0.22.0-macos-universal.tar.gz
-          mv apple-codesign-0.22.0-macos-universal/rcodesign /usr/local/bin
-          popd
 
       - name: Install build runtime
         run: |
@@ -516,6 +495,12 @@ jobs:
 
       - name: Codesign app and create signed dmg
         if: env.N3XRA_SIGN == 'true' && env.MACOS_P12_BASE64 != null
+        env:
+          MACOS_P12_PASSWORD: ${{ secrets.MACOS_P12_PASSWORD }}
+          MACOS_CODESIGN_IDENTITY: "Developer ID Application: N3XRA LLC (D46R3D4843)"
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
         run: |
           # Patch create-dmg to give more attempts to unmount image
           CREATE_DMG="$(command -v create-dmg)"
@@ -523,16 +508,18 @@ jobs:
           sed -i -e 's/MAXIMUM_UNMOUNTING_ATTEMPTS=3/MAXIMUM_UNMOUNTING_ATTEMPTS=7/' "$CREATE_DMG"
           # Unlock keychain
           security default-keychain -s rustdesk.keychain
-          security unlock-keychain -p ${{ secrets.MACOS_P12_PASSWORD }} rustdesk.keychain
+          security unlock-keychain -p "$MACOS_P12_PASSWORD" rustdesk.keychain
           rm -rf *.dmg || true
-          # the identity secret carries its own shell quoting, so expand it inline like the dmg codesign below
+          # Sign the app and DMG with the Developer ID identity
           bash ./.github/scripts/sign-macos-app.sh \
             ./flutter/build/macos/Build/Products/Release/N3XRA-Support.app \
-            ${{ secrets.MACOS_CODESIGN_IDENTITY }} \
+            "$MACOS_CODESIGN_IDENTITY" \
             ./flutter/macos/Runner/Release.entitlements
           create-dmg --icon "N3XRA-Support.app" 200 190 --hide-extension "N3XRA-Support.app" --window-size 800 400 --app-drop-link 600 185 n3xra-support-${{ env.VERSION }}-${{ matrix.job.arch }}.dmg ./flutter/build/macos/Build/Products/Release/N3XRA-Support.app
-          codesign --force --options runtime -s ${{ secrets.MACOS_CODESIGN_IDENTITY }} --deep --strict n3xra-support-${{ env.VERSION }}-${{ matrix.job.arch }}.dmg -vvv
-          rcodesign notary-submit --api-key-path ${{ github.workspace }}/rustdesk.json  --staple n3xra-support-${{ env.VERSION }}-${{ matrix.job.arch }}.dmg
+          codesign --force --options runtime -s "$MACOS_CODESIGN_IDENTITY" --deep --strict n3xra-support-${{ env.VERSION }}-${{ matrix.job.arch }}.dmg -vvv
+          DMG="n3xra-support-${{ env.VERSION }}-${{ matrix.job.arch }}.dmg"
+          xcrun notarytool submit "$DMG" --apple-id "$APPLE_ID" --password "$APPLE_APP_PASSWORD" --team-id "$APPLE_TEAM_ID" --wait
+          xcrun stapler staple "$DMG"
 
       - name: Upload macOS dmg
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
