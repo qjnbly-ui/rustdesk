@@ -5,6 +5,16 @@ _Last updated 2026-12-17._
 ## Where we are
 The source changes for the first version are written and committed on `n3xra/preset`. **Nothing has been compiled or run yet.** This Mac has no build tools. Quentin approved public forks for free builds on 2026-12-17. The master chat creates them under `qjnbly-ui` and pushes `n3xra/preset`. Each push then builds automatically. The repository is ready for that: the submodule points at the fork, and it holds nothing private.
 
+## Builds happen only on GitHub
+Quentin decided on 2026-12-17: build only in GitHub Actions on the public fork, and don't install build tools on this Mac. He wanted "the best way, it's easy, and it doesn't cost much." An install had started before that, and it was stopped. **What it left on this Mac, kept in place:**
+- `~/Developer/flutter-3.44.9`: Flutter 3.44.9, cloned from github.com/flutter/flutter (217 MB). It was never run, so no engine was downloaded.
+- `~/Developer/vcpkg`: vcpkg at commit `9e593bb`, from github.com/microsoft/vcpkg, with its tool bootstrapped (85 MB). It has no packages installed.
+- `~/Developer/n3xra-build`: a local copy of this repository, made for building (40 MB). It isn't needed now.
+- Homebrew: **nothing was installed.** `brew install` was stopped before it installed anything. 21 downloaded files from it are in Homebrew's download cache (`~/Library/Caches/Homebrew/downloads`). `brew cleanup` removes them.
+- Not installed: Rust (rustup/cargo), cmake, LLVM, nasm, yasm, CocoaPods, flutter_rust_bridge_codegen.
+
+To remove all of it: `rm -rf ~/Developer/flutter-3.44.9 ~/Developer/vcpkg ~/Developer/n3xra-build`, then `brew cleanup`.
+
 ## Done
 - **Server preset:** N3XRA's server (`34.3.107.192`) and its public key are built in.
 - **Name:**

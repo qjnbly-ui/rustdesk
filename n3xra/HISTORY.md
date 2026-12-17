@@ -38,3 +38,13 @@ A dated log of changes and decisions, newest last. Add an entry for every change
   - Nothing private is committed: only the public server address and public key.
   - The workflow names signing secrets, but those hold no values and stay off.
   - Commits carry Quentin's name and email as author, and that becomes public on push.
+
+## 2026-12-17: local build tools, started then stopped
+- Through the master chat, Quentin first approved installing build tools: "Double-check that I don't already have those on here, and then you're free to download them."
+  - Checked first. Rust, Flutter, cmake, vcpkg and LLVM were all missing. Xcode 27.1, Homebrew, git and clang were present.
+  - Cloned Flutter 3.44.9 and vcpkg `9e593bb` into `~/Developer`, from their official GitHub repositories.
+  - Made a local build copy at `~/Developer/n3xra-build`.
+  - Started `brew install` for rustup, cmake, ninja, nasm, yasm, pkg-config, llvm, create-dmg, gnu-sed, cocoapods, autoconf, automake and libtool.
+- Quentin then changed the plan. He wants "the best way, it's easy, and it doesn't cost much." **Build only in GitHub Actions on the public fork; no local tools.**
+  - The Homebrew install was stopped before it installed anything.
+  - The leftovers are kept in place and listed in STATUS.md.
