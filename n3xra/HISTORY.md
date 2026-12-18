@@ -59,3 +59,5 @@ A dated log of changes and decisions, newest last. Add an entry for every change
   - **Mac Apple Silicon built**: `n3xra-support-1.5.3-macos-aarch64` (dmg).
   - Mac Intel hung for over 3 hours on `brew install llvm`. Homebrew dropped Intel Macs in September 2026, so it compiles LLVM from source. Fix: on Intel, skip Homebrew's llvm (nothing uses it) and install `create-dmg` from its own repository.
 - The Intel fix is pushed (`8634a1a`), but the workflow had been switched off on the fork, so no run started. Waiting on whoever switched it off.
+- Quentin said yes (via the master chat) to cancelling the stuck run and switching the workflow back on.
+- Run 3 ([50224251465](https://github.com/qjnbly-ui/rustdesk/actions/runs/50224251465)), on `072d214`: **all three built.** Windows x64 (installers and portable), Mac Apple Silicon and Mac Intel. Both Mac dmgs went through the "Codesign app and create signed dmg" step (Developer ID signing and notarization), which succeeded.

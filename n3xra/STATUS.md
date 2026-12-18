@@ -3,7 +3,7 @@
 _Last updated 2026-12-17._
 
 ## Where we are
-**First builds, 2026-12-17:** run [50187677717](https://github.com/qjnbly-ui/rustdesk/actions/runs/50187677717) built **Windows x64** (installers and portable) and **Mac Apple Silicon** (dmg). **Mac Intel** isn't built yet: its fix (`8634a1a`) is pushed, but the workflow is switched off on the fork, so it hasn't run. Nothing has been tested on a real machine yet.
+**First complete build, 2026-12-17:** run [50224251465](https://github.com/qjnbly-ui/rustdesk/actions/runs/50224251465) built **Windows x64** (installers and portable, unsigned), **Mac Apple Silicon** and **Mac Intel** (dmgs, signed and notarized by the workflow). Nothing has been installed or tested on a real machine yet.
 
 Earlier notes:
 The source changes for the first version are written and committed on `n3xra/preset`. **Nothing has been compiled or run yet.** This Mac has no build tools. Quentin approved public forks for free builds on 2026-12-17. The master chat creates them under `qjnbly-ui` and pushes `n3xra/preset`. Each push then builds automatically. The repository is ready for that: the submodule points at the fork, and it holds nothing private.
