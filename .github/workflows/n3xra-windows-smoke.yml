@@ -118,85 +118,160 @@ jobs:
                 New-NetFirewallRule -Name $key -DisplayName $key -Profile Any -Enabled True -Action Block @spec | Out-Null
               }
             }
+            # Preinstall all scopes once. Never swap or remove rules when the active set changes.
+            if ($blocks.Count -ne 16 -or $targets.Count -ne 7) { throw 'Unexpected target inventory' }
+            foreach ($scope in 'Domain','Private','Public') {
+              foreach ($key in $blocks.Keys) {
+                $spec = $blocks[$key]
+                $id = "$key-$scope"
+                New-NetFirewallRule -Name $id -DisplayName $id -Profile $scope -Enabled True -Action Block @spec | Out-Null
+              }
+            }
             if ($old) { $old | Disable-NetFirewallRule }
             Set-NetFirewallProfile -Profile Domain,Private,Public -Enabled True -AllowInboundRules True -DefaultInboundAction Block -DefaultOutboundAction Block
           }
-          function Write-IsolationEvidence($profileSet, $enabledRules) {
-            # Use only the failing ActiveStore snapshot. Never dump CIM objects, paths or free-text status.
-            try {
-              Write-Host "ActiveStore profiles=$($profileSet.Count) expected=3"
-              foreach ($p in $profileSet) {
-                Write-Host "profile=$($p.Name) enabled=$($p.Enabled) inboundRules=$($p.AllowInboundRules) localRules=$($p.AllowLocalFirewallRules) defaultIn=$($p.DefaultInboundAction) defaultOut=$($p.DefaultOutboundAction)"
+          # Pure decision function. The local tests exercise this exact source against saved metadata.
+          $validator = @'
+          const fs = require('node:fs');
+          const { initial, before, after, rows, controls } = JSON.parse(fs.readFileSync(0, 'utf8'));
+          const bits = { Domain: 1, Private: 2, Public: 4 };
+          function check(ok, label) { if (!ok) throw new Error('Isolation rejected: ' + label); }
+          check(Number.isInteger(initial) && initial >= 1 && initial <= 7 &&
+                before === initial && after === initial, 'invalid or changed profile mask');
+          // Aggregate metadata is a consistency check only. Never assign positions to profiles.
+          function aggregate(raw) {
+            return Array.isArray(raw) && (initial === 7
+              ? raw.length === 1 && raw[0] === 1
+              : raw.length === 2 && raw.includes(1) && raw.includes(5));
+          }
+          check(rows.length === 64, 'block count');
+          for (const direction of ['Inbound', 'Outbound']) {
+            for (let i = 0; i < 8; ++i) {
+              const base = 'Smoke-Deny-' + direction + '-' + i;
+              for (const scope of ['Any', ...Object.keys(bits)]) {
+                const key = scope === 'Any' ? base : base + '-' + scope;
+                const matches = rows.filter(r => r.key === key);
+                check(matches.length === 1, key + ' count');
+                const r = matches[0];
+                check(r.enabled === 'True' && r.action === 'Block' && r.direction === direction &&
+                      r.profile === scope && r.exact === true && r.code === 65536, key + ' properties');
+                const inactive = scope !== 'Any' && !(initial & bits[scope]);
+                const valid = scope === 'Any' ? aggregate(r.raw) :
+                  Array.isArray(r.raw) && r.raw.length === 1 && r.raw[0] === (inactive ? 5 : 1);
+                check(valid && r.primary === (inactive ? 'Inactive' : 'OK'),
+                      key + ' enforcement ' + JSON.stringify(r.raw));
               }
-              if ($null -eq $enabledRules) { return }
-              foreach ($id in ($blocks.Keys | Sort-Object)) {
-                $expected = $blocks[$id].Direction
-                $matchesForId = @($enabledRules | Where-Object Name -EQ $id)
-                Write-Host "$id enabledMatches=$($matchesForId.Count) expected=1/Any/Block/$expected/Full"
-                foreach ($rule in $matchesForId) {
-                  $failed = @(
-                    if ($matchesForId.Count -ne 1) { 'count' }
-                    if ($rule.Profile -ne 'Any') { 'profile' }
-                    if ($rule.Action -ne 'Block') { 'action' }
-                    if ($rule.Direction -ne $expected) { 'direction' }
-                    if ($rule.EnforcementStatus -ne 'Full') { 'enforcement' }
-                  )
-                  $raw = $rule.CimInstanceProperties['EnforcementStatus'].Value
-                  $type = if ($null -eq $rule.EnforcementStatus) { 'null' } else { $rule.EnforcementStatus.GetType().Name }
-                  Write-Host "$id failed=[$($failed -join ',')] enabled=$($rule.Enabled) profile=$($rule.Profile) action=$($rule.Action) direction=$($rule.Direction) enforcement=[$($rule.EnforcementStatus -join ',')] type=$type raw=[$($raw -join ',')] primary=$($rule.PrimaryStatus) code=$($rule.StatusCode)"
-                }
-              }
-            } catch { Write-Host 'Incomplete diagnostic snapshot. Original isolation failure retained.' }
+            }
+          }
+          check(controls.length === 4 && controls.every(aggregate), 'runner/DNS status');
+          console.log('COVERED-' + initial);
+          '@
+          function Read-ProfileMask {
+            $mask = [int](New-Object -ComObject HNetCfg.FwPolicy2).CurrentProfileTypes
+            if ($mask -lt 1 -or $mask -gt 7) { throw "Invalid active profile mask $mask" }
+            return $mask
+          }
+          function Assert-StableMask {
+            if ($guard.Failed) { throw 'Isolation failure latched. No further execution.' }
+            $guard.Failed = $true
+            if ((Read-ProfileMask) -ne $guard.Initial) { throw 'Active profiles changed' }
+            $guard.Failed = $false
+          }
+          function Test-BlockFilters($rule, $spec) {
+            $program = @($rule | Get-NetFirewallApplicationFilter)
+            $ip = @($rule | Get-NetFirewallAddressFilter)
+            $ports = @($rule | Get-NetFirewallPortFilter)
+            $service = @($rule | Get-NetFirewallServiceFilter)
+            $iface = @($rule | Get-NetFirewallInterfaceFilter)
+            $kind = @($rule | Get-NetFirewallInterfaceTypeFilter)
+            $security = @($rule | Get-NetFirewallSecurityFilter)
+            foreach ($set in ($program,$ip,$ports,$service,$iface,$kind,$security)) {
+              if ($set.Count -ne 1) { return $false }
+            }
+            return (
+              $program[0].Program -eq $spec.Program -and $program[0].Package -eq 'Any' -and
+              ($ip[0].LocalAddress -join ',') -eq 'Any' -and ($ip[0].RemoteAddress -join ',') -eq $spec.RemoteAddress -and
+              $ports[0].Protocol -eq 'Any' -and ($ports[0].LocalPort -join ',') -eq 'Any' -and
+              ($ports[0].RemotePort -join ',') -eq 'Any' -and ($ports[0].IcmpType -join ',') -eq 'Any' -and
+              $ports[0].DynamicTarget -eq 'Any' -and $service[0].Service -eq 'Any' -and
+              ($iface[0].InterfaceAlias -join ',') -eq 'Any' -and ($kind[0].InterfaceType -join ',') -eq 'Any' -and
+              $security[0].LocalUser -eq 'Any' -and $security[0].RemoteUser -eq 'Any' -and
+              $security[0].RemoteMachine -eq 'Any' -and $security[0].Authentication -eq 'NotRequired' -and
+              $security[0].Encryption -eq 'NotRequired' -and $security[0].OverrideBlockRules -eq $false -and
+              !($rule.RemoteDynamicKeywordAddresses -join '') -and !($rule.Platform -join '')
+            )
           }
           function Assert-Isolation {
+            Assert-StableMask
+            # Any exception leaves the latch set, including when the caller enters finally.
+            $guard.Failed = $true
+            $before = Read-ProfileMask
             if ((Get-Service MpsSvc).Status -ne 'Running') { throw 'Firewall service unavailable' }
             $profiles = @(Get-NetFirewallProfile -PolicyStore ActiveStore)
-            if ($profiles.Count -ne 3 -or ($profiles | Where-Object {
-              $_.Enabled -ne 'True' -or $_.AllowInboundRules -ne 'True' -or
-              $_.DefaultInboundAction -ne 'Block' -or $_.DefaultOutboundAction -ne 'Block'
-            })) {
-              Write-IsolationEvidence $profiles $null
-              throw 'Default deny not effective'
+            if ((($profiles.Name | Sort-Object) -join ',') -ne 'Domain,Private,Public') { throw 'Profile inventory' }
+            foreach ($p in $profiles) {
+              if ($p.Enabled -ne 'True' -or $p.AllowInboundRules -ne 'True' -or $p.AllowLocalFirewallRules -ne 'True' -or
+                  $p.DefaultInboundAction -ne 'Block' -or $p.DefaultOutboundAction -ne 'Block' -or
+                  ($p.DisabledInterfaceAliases -join '')) { throw "Unsafe firewall profile $($p.Name)" }
             }
-            $rules = @(Get-NetFirewallRule -PolicyStore ActiveStore -Enabled True)
-            if ($blocks.Count -ne (2 * ($targets.Count + 1))) { throw 'Incomplete block set' }
-            foreach ($key in $blocks.Keys) {
+            # Include disabled copies so duplicates or disabled expected rules cannot disappear.
+            $all = @(Get-NetFirewallRule -PolicyStore ActiveStore)
+            $rows = @(foreach ($key in ($blocks.Keys | Sort-Object)) {
               $spec = $blocks[$key]
-              $r = @($rules | Where-Object Name -EQ $key)
-              if ($r.Count -ne 1 -or $r[0].Profile -ne 'Any' -or $r[0].Action -ne 'Block' -or
-                  $r[0].Direction -ne $spec.Direction -or $r[0].EnforcementStatus -ne 'Full') {
-                Write-IsolationEvidence $profiles $rules
-                throw "Block not enforced: $key"
+              foreach ($scope in 'Any','Domain','Private','Public') {
+                $id = if ($scope -eq 'Any') { $key } else { "$key-$scope" }
+                $found = @($all | Where-Object Name -EQ $id)
+                if ($found.Count -ne 1) { throw "$id matches=$($found.Count)" }
+                $rule = $found[0]
+                $row = @{
+                  key=$id; profile=[string]$rule.Profile; direction=[string]$rule.Direction
+                  enabled=[string]$rule.Enabled; action=[string]$rule.Action; primary=[string]$rule.PrimaryStatus
+                  code=$rule.CimInstanceProperties['StatusCode'].Value
+                  raw=@($rule.CimInstanceProperties['EnforcementStatus'].Value)
+                  exact=(Test-BlockFilters $rule $spec)
+                }
+                if (!$row.exact) { throw "Missing or mismatched block filters: $id" }
+                $row
               }
-              $ip = $r | Get-NetFirewallAddressFilter
-              $port = $r | Get-NetFirewallPortFilter
-              $program = ($r | Get-NetFirewallApplicationFilter).Program
-              if (!$program -or $program -ne $spec.Program -or ($ip.RemoteAddress -join ',') -ne $spec.RemoteAddress -or
-                  ($ip.LocalAddress -join ',') -ne 'Any' -or $port.Protocol -ne 'Any' -or
-                  ($port.LocalPort -join ',') -ne 'Any' -or ($port.RemotePort -join ',') -ne 'Any' -or
-                  ($r | Get-NetFirewallServiceFilter).Service -ne 'Any') { throw "Narrowed block: $key" }
-            }
+            })
+            $rules = @($all | Where-Object { [string]$_.Enabled -eq 'True' })
+            $controls = @()
             # Ordinary installer allows lose to explicit blocks. Reject other egress or bypass rules.
             $seen = @()
             foreach ($r in $rules | Where-Object Action -EQ Allow) {
-              $program = ($r | Get-NetFirewallApplicationFilter).Program
-              $security = $r | Get-NetFirewallSecurityFilter
+              $apps = @($r | Get-NetFirewallApplicationFilter)
+              if ($apps.Count -ne 1) { throw 'Ambiguous allow application' }
+              $program = $apps[0].Program
+              $security = @($r | Get-NetFirewallSecurityFilter)
+              if ($security.Count -ne 1) { throw 'Ambiguous allow security' }
+              $security = $security[0]
               if ($null -eq $security.OverrideBlockRules -or $security.OverrideBlockRules) { throw "Unconfirmed override policy: $($r.Name)" }
               if ($program -eq $app -and $r.DisplayName -eq "$name Service") {
                 Write-Host "Installer allow covered by explicit $($r.Direction) block for $program"
                 continue
               }
               $spec = $permits[$r.Name]
-              $port = $r | Get-NetFirewallPortFilter
-              if (!$spec -or $r.Direction -ne 'Outbound' -or $r.EnforcementStatus -ne 'Full' -or $program -ne $spec.Program -or $port.Protocol -ne $spec.Protocol -or
-                  ($port.RemotePort -join ',') -ne "$($spec.RemotePort)" -or
-                  ($spec.Service -and ($r | Get-NetFirewallServiceFilter).Service -ne $spec.Service)) {
-                throw "Unexpected firewall exception: $($r.Name)"
+              $port = @($r | Get-NetFirewallPortFilter)
+              $services = @($r | Get-NetFirewallServiceFilter)
+              $wantedService = if ($spec.Service) { $spec.Service } else { 'Any' }
+              if (!$spec -or $r.Direction -ne 'Outbound' -or $r.Profile -ne 'Any' -or $r.PrimaryStatus -ne 'OK' -or
+                  $program -ne $spec.Program -or $port.Count -ne 1 -or $port[0].Protocol -ne $spec.Protocol -or
+                  ($port[0].RemotePort -join ',') -ne "$($spec.RemotePort)" -or
+                  $services.Count -ne 1 -or $services[0].Service -ne $wantedService) {
+                throw 'Unexpected firewall exception'
               }
+              $controls += ,@($r.CimInstanceProperties['EnforcementStatus'].Value)
               $seen += $r.Name
             }
             if (($seen | Sort-Object -Unique).Count -ne $permits.Count) { throw 'Missing runner/DNS exception' }
-            Write-Host "Active policy checked: $($blocks.Count) blocks, $($seen.Count) control rules"
+            $evidence = @{ initial=$guard.Initial; before=$before; after=(Read-ProfileMask); rows=$rows; controls=$controls }
+            $result = $evidence | ConvertTo-Json -Depth 6 -Compress | & $node -e $validator
+            if ($LASTEXITCODE -ne 0 -or ($result -join '') -cne "COVERED-$($guard.Initial)") {
+              throw 'Firewall coverage not proven'
+            }
+            if ((Read-ProfileMask) -ne $guard.Initial) { throw 'Profile change during validation' }
+            $guard.Failed = $false
+            Write-Host "Verified 64 firewall blocks and four control rules, mask=$($guard.Initial)"
           }
           function Assert-Runner {
             # Observe the runner's own channel. No HTTPS exception for PowerShell or the installer.
@@ -228,8 +303,14 @@ jobs:
             if (Test-Path "$env:ProgramData\Microsoft\Windows\Start Menu\Programs\Startup\$name Tray.lnk") { 'tray link' }
           }
           function RunChecked($file, $arguments, [switch]$ExeRemoval) {
+            Assert-StableMask
             $p = Start-Process -FilePath $file -ArgumentList $arguments -PassThru
-            if (!$p.WaitForExit(90000)) { throw "Timeout: $file" }
+            $until = [datetime]::UtcNow.AddSeconds(90)
+            while (!$p.WaitForExit(1000)) {
+              Assert-StableMask
+              if ([datetime]::UtcNow -ge $until) { throw "Timeout: $file" }
+            }
+            Assert-StableMask
             $code = $p.ExitCode
             Write-Host "$file PID=$($p.Id) exit=$code"
             if ($null -eq $code) { throw "Inconclusive: missing exit status for $file" }
@@ -238,6 +319,9 @@ jobs:
           }
           if (Residue) { throw 'Runner was not clean' }
           Assert-Runner
+          $node = (Get-Command node.exe -CommandType Application | Select-Object -First 1).Source
+          if (!$node) { throw 'Preinstalled Node required for coverage validation' }
+          $guard = @{ Initial=(Read-ProfileMask); Failed=$false }
           Enable-Isolation
           Assert-Runner
           Assert-Isolation
@@ -250,6 +334,7 @@ jobs:
             $deadline = [datetime]::UtcNow.AddSeconds(60)
             do {
               Start-Sleep 2
+              Assert-StableMask
               $svc = Get-CimInstance Win32_Service -Filter "Name='$name'"
               $installed = (Test-Path $app -PathType Leaf) -and @(Registration).Count -eq 1 -and
                 $svc.State -eq 'Running' -and (Get-Process -Id $svc.ProcessId).Path -eq $app
@@ -262,11 +347,12 @@ jobs:
             $deadline = [datetime]::UtcNow.AddSeconds(35)
             do {
               Start-Sleep 1
+              Assert-StableMask
               $ui.Refresh()
               if ($ui.HasExited) { throw "Inconclusive: launch PID exited ($($ui.ExitCode)); startup unconfirmed" }
             } until ($ui.MainWindowHandle -ne [IntPtr]::Zero -or [datetime]::UtcNow -gt $deadline)
             if ($ui.MainWindowHandle -eq [IntPtr]::Zero) { throw 'Inconclusive: no visible main window on hosted runner' }
-            Start-Sleep 10
+            1..10 | ForEach-Object { Start-Sleep 1; Assert-StableMask }
             $ui.Refresh()
             if ($ui.HasExited -or $ui.MainWindowHandle -eq [IntPtr]::Zero -or !$ui.Responding) { throw 'No sustained responsive window' }
             Write-Host "Responsive PID=$($ui.Id). Visual and remote-session tests NOT performed."
@@ -287,6 +373,7 @@ jobs:
               $clean = 0
               do {
                 Start-Sleep 3
+                Assert-StableMask
                 $left = @(Residue)
                 if ($left.Count) { $clean = 0 } else { $clean++ }
               } until ($clean -ge 3 -or [datetime]::UtcNow -ge $deadline)
