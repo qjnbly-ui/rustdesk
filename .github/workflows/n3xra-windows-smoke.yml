@@ -1,0 +1,277 @@
+name: Test signed N3XRA Support 1.5.3 (50338542192)
+on: workflow_dispatch
+permissions:
+  actions: read
+
+jobs:
+  smoke:
+    if: github.repository == 'qjnbly-ui/rustdesk' && github.ref == 'refs/heads/master'
+    runs-on: windows-2022
+    timeout-minutes: 19
+    strategy:
+      fail-fast: false
+      matrix:
+        kind: [exe, msi]
+    env:
+      KIND: ${{ matrix.kind }}
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: Fetch only the pinned archive
+        timeout-minutes: 3
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $uri = 'https://api.github.com/repos/qjnbly-ui/rustdesk/actions/artifacts/17250570039'
+          $headers = @{ Authorization = "Bearer $env:GH_TOKEN" }
+          $a = Invoke-RestMethod $uri -Headers $headers -TimeoutSec 30
+          $hash = '79a59e0dac6a1f1162a73ab41189e6ad596d7a7a5ba75cdf6ebc363454cb1250'
+          if ($a.expired -or $a.id -ne 17250570039 -or $a.workflow_run.id -ne 50338542192 -or
+              $a.workflow_run.head_sha -ne '2e1dc46d908e25ecbea9cc452057a5c197b042c7' -or
+              $a.workflow_run.head_branch -ne 'n3xra/preset' -or $a.digest -ne "sha256:$hash" -or
+              $a.name -ne 'n3xra-support-1.5.3-windows-x86_64-signed-installers') { throw 'Wrong or expired artifact' }
+          Invoke-WebRequest "$uri/zip" -Headers $headers -OutFile candidate.zip -TimeoutSec 110
+          if ((Get-FileHash candidate.zip).Hash -ne $hash) { throw 'Archive digest mismatch' }
+          Write-Host "Verified artifact $($a.id) SHA256 $hash"
+
+      - name: Verify both hashes and native Windows trust before execution
+        timeout-minutes: 3
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Expand-Archive candidate.zip -DestinationPath candidate
+          Set-Location candidate
+          $expected = @{
+            exe = '2619b15f7e65e9f07ed914156416621e5865b9c4fec2d435fff8ba6f83b51b0b'
+            msi = 'ba16baac481ea77b9245bdd76e8fce3b9dafa40473801741f0251c3cb771d993'
+          }
+          $tool = Get-ChildItem 'C:\Program Files (x86)\Windows Kits\10\bin\*\x64\signtool.exe' |
+            Sort-Object FullName -Descending | Select-Object -First 1
+          if (!$tool) { throw 'Windows SDK SignTool unavailable' }
+          foreach ($ext in $expected.Keys) {
+            $file = "n3xra-support-1.5.3-x86_64.$ext"
+            $hash = (Get-FileHash $file).Hash
+            Write-Host "$file SHA256 $hash"
+            if ($hash -ne $expected[$ext] -or (Get-Content SHA256SUMS.txt) -notcontains "$hash  $file") {
+              throw "Digest mismatch for $file"
+            }
+            $s = Get-AuthenticodeSignature -LiteralPath $file
+            Write-Host "$($s.Status) $($s.SignerCertificate.Subject) TSA=$($s.TimeStamperCertificate.Subject)"
+            if ($s.Status -ne 'Valid' -or !$s.TimeStamperCertificate -or
+                $s.SignerCertificate.SerialNumber -ne '33000DDF39AAF837FCE5FEB0330000000DDF39' -or
+                $s.SignerCertificate.Subject -notmatch '(^|, *)CN=N3XRA LLC(,|$)') { throw "Untrusted $file" }
+            & $tool.FullName verify /pa /all /v /tw $file
+            if ($LASTEXITCODE -ne 0) { throw "SignTool exit $LASTEXITCODE for $file" }
+          }
+
+      - name: Isolate VM, install, check startup and verify removal
+        timeout-minutes: 11
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $name = 'N3XRA-Support'
+          $dir = "$env:ProgramFiles\$name"
+          $app = "$dir\$name.exe"
+          $cache = "$env:LOCALAPPDATA\$name"
+          $setup = (Resolve-Path "candidate\n3xra-support-1.5.3-x86_64.$env:KIND").Path
+          $msi = $env:KIND -eq 'msi'
+          $engine = "$env:SystemRoot\System32\msiexec.exe"
+          $preset = '34.3.107.192'
+          $targets = @(
+            (Resolve-Path 'candidate\n3xra-support-1.5.3-x86_64.exe').Path
+            $engine
+            "$env:SystemRoot\SysWOW64\msiexec.exe"
+            $app
+            "$cache\$name.exe"
+            "$dir\RuntimeBroker_rustdesk.exe"
+            "$cache\RuntimeBroker_rustdesk.exe"
+          )
+          # Independent names: installer removes rules named "N3XRA-Support Service".
+          $blocks = @{}
+          $permits = @{}
+          $agents = @(Get-Process -Name Runner.Listener,Runner.Worker)
+          if ($agents.Count -ne 2) { throw 'Expected one listener and one worker' }
+          foreach ($agent in $agents) {
+            if (!$agent.Path -or (Split-Path $agent.Path -Leaf) -ne "$($agent.Name).exe") {
+              throw 'Unknown runner executable'
+            }
+            $permits["Smoke-$($agent.Id)"] = @{ Program=$agent.Path; Protocol='TCP'; RemotePort=443 }
+          }
+          foreach ($proto in 'UDP','TCP') {
+            $permits["Smoke-DNS-$proto"] = @{
+              Program="$env:SystemRoot\System32\svchost.exe"; Service='Dnscache'; Protocol=$proto; RemotePort=53
+            }
+          }
+          function Enable-Isolation {
+            $old = Get-NetFirewallRule -Enabled True -Action Allow
+            foreach ($key in $permits.Keys) {
+              $spec = $permits[$key]
+              New-NetFirewallRule -Name $key -DisplayName $key -Profile Any -Direction Outbound -Action Allow @spec | Out-Null
+            }
+            foreach ($direction in 'Inbound','Outbound') {
+              for ($i = 0; $i -le $targets.Count; $i++) {
+                $key = "Smoke-Deny-$direction-$i"
+                $spec = @{ Direction=$direction; Program='Any'; RemoteAddress='Any' }
+                if ($i -eq $targets.Count) { $spec.RemoteAddress = $preset }
+                else { $spec.Program = $targets[$i] }
+                $blocks[$key] = $spec
+                New-NetFirewallRule -Name $key -DisplayName $key -Profile Any -Enabled True -Action Block @spec | Out-Null
+              }
+            }
+            if ($old) { $old | Disable-NetFirewallRule }
+            Set-NetFirewallProfile -Profile Domain,Private,Public -Enabled True -AllowInboundRules True -DefaultInboundAction Block -DefaultOutboundAction Block
+          }
+          function Assert-Isolation {
+            if ((Get-Service MpsSvc).Status -ne 'Running') { throw 'Firewall service unavailable' }
+            $profiles = @(Get-NetFirewallProfile -PolicyStore ActiveStore)
+            if ($profiles.Count -ne 3 -or ($profiles | Where-Object {
+              $_.Enabled -ne 'True' -or $_.AllowInboundRules -ne 'True' -or
+              $_.DefaultInboundAction -ne 'Block' -or $_.DefaultOutboundAction -ne 'Block'
+            })) { throw 'Default deny not effective' }
+            $rules = @(Get-NetFirewallRule -PolicyStore ActiveStore -Enabled True)
+            if ($blocks.Count -ne (2 * ($targets.Count + 1))) { throw 'Incomplete block set' }
+            foreach ($key in $blocks.Keys) {
+              $spec = $blocks[$key]
+              $r = @($rules | Where-Object Name -EQ $key)
+              if ($r.Count -ne 1 -or $r[0].Profile -ne 'Any' -or $r[0].Action -ne 'Block' -or
+                  $r[0].Direction -ne $spec.Direction -or $r[0].EnforcementStatus -ne 'Full') {
+                throw "Block not enforced: $key"
+              }
+              $ip = $r | Get-NetFirewallAddressFilter
+              $port = $r | Get-NetFirewallPortFilter
+              $program = ($r | Get-NetFirewallApplicationFilter).Program
+              if (!$program -or $program -ne $spec.Program -or ($ip.RemoteAddress -join ',') -ne $spec.RemoteAddress -or
+                  ($ip.LocalAddress -join ',') -ne 'Any' -or $port.Protocol -ne 'Any' -or
+                  ($port.LocalPort -join ',') -ne 'Any' -or ($port.RemotePort -join ',') -ne 'Any' -or
+                  ($r | Get-NetFirewallServiceFilter).Service -ne 'Any') { throw "Narrowed block: $key" }
+            }
+            # Ordinary installer allows lose to explicit blocks. Reject other egress or bypass rules.
+            $seen = @()
+            foreach ($r in $rules | Where-Object Action -EQ Allow) {
+              $program = ($r | Get-NetFirewallApplicationFilter).Program
+              $security = $r | Get-NetFirewallSecurityFilter
+              if ($null -eq $security.OverrideBlockRules -or $security.OverrideBlockRules) { throw "Unconfirmed override policy: $($r.Name)" }
+              if ($program -eq $app -and $r.DisplayName -eq "$name Service") {
+                Write-Host "Installer allow covered by explicit $($r.Direction) block for $program"
+                continue
+              }
+              $spec = $permits[$r.Name]
+              $port = $r | Get-NetFirewallPortFilter
+              if (!$spec -or $r.Direction -ne 'Outbound' -or $r.EnforcementStatus -ne 'Full' -or $program -ne $spec.Program -or $port.Protocol -ne $spec.Protocol -or
+                  ($port.RemotePort -join ',') -ne "$($spec.RemotePort)" -or
+                  ($spec.Service -and ($r | Get-NetFirewallServiceFilter).Service -ne $spec.Service)) {
+                throw "Unexpected firewall exception: $($r.Name)"
+              }
+              $seen += $r.Name
+            }
+            if (($seen | Sort-Object -Unique).Count -ne $permits.Count) { throw 'Missing runner/DNS exception' }
+            Write-Host "Active policy checked: $($blocks.Count) blocks, $($seen.Count) control rules"
+          }
+          function Assert-Runner {
+            # Observe the runner's own channel. No HTTPS exception for PowerShell or the installer.
+            $deadline = [datetime]::UtcNow.AddSeconds(20)
+            do {
+              if ($agents | Where-Object { $_.HasExited -or !$_.Path }) { throw 'Runner process exited' }
+              $live = Get-NetTCPConnection -State Established -RemotePort 443 -ErrorAction SilentlyContinue |
+                Where-Object { $_.OwningProcess -in $agents.Id }
+              if ($live) { Write-Host 'Runner HTTPS connection observed (log receipt unconfirmed)'; return }
+              Start-Sleep 2
+            } while ([datetime]::UtcNow -lt $deadline)
+            throw 'Inconclusive: no runner HTTPS connection observed'
+          }
+          function Registration {
+            Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*',
+              'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*' |
+              Where-Object DisplayName -Match '^N3XRA[- ]Support\b'
+          }
+          function Residue {
+            if (Get-NetFirewallRule -PolicyStore ActiveStore | Where-Object DisplayName -Like "$name*") { 'firewall rule' }
+            if (Test-Path "Registry::HKEY_CLASSES_ROOT\.$name") { 'file association' }
+            if (Test-Path $dir) { 'install directory' }
+            if (Registration) { 'uninstall registration' }
+            if (Get-CimInstance Win32_Service -Filter "Name='$name'") { 'service' }
+            if (Get-CimInstance Win32_Process -Filter "Name='$name.exe' OR Name='RuntimeBroker_rustdesk.exe'") { 'process' }
+            if (Test-Path "Registry::HKEY_CLASSES_ROOT\$name") { 'protocol' }
+            if (Test-Path "$env:PUBLIC\Desktop\$name.lnk") { 'desktop link' }
+            if (Test-Path "$env:ProgramData\Microsoft\Windows\Start Menu\Programs\$name") { 'start menu' }
+            if (Test-Path "$env:ProgramData\Microsoft\Windows\Start Menu\Programs\Startup\$name Tray.lnk") { 'tray link' }
+          }
+          function RunChecked($file, $arguments, [switch]$ExeRemoval) {
+            $p = Start-Process -FilePath $file -ArgumentList $arguments -PassThru
+            if (!$p.WaitForExit(90000)) { throw "Timeout: $file" }
+            $code = $p.ExitCode
+            Write-Host "$file PID=$($p.Id) exit=$code"
+            if ($null -eq $code) { throw "Inconclusive: missing exit status for $file" }
+            if ($ExeRemoval) { return $code }
+            if ($code -ne 0) { throw "Unexpected exit $code from $file" }
+          }
+          if (Residue) { throw 'Runner was not clean' }
+          Assert-Runner
+          Enable-Isolation
+          Assert-Runner
+          Assert-Isolation
+          $installed = $false
+          $removeCode = $null
+          try {
+            if ($msi) { RunChecked $engine "/i `"$setup`" /qn /norestart /L*v install.log" }
+            else { RunChecked $setup '--silent-install' }
+            # A zero wrapper exit alone is insufficient. Require the installed service and registration.
+            $deadline = [datetime]::UtcNow.AddSeconds(60)
+            do {
+              Start-Sleep 2
+              $svc = Get-CimInstance Win32_Service -Filter "Name='$name'"
+              $installed = (Test-Path $app -PathType Leaf) -and @(Registration).Count -eq 1 -and
+                $svc.State -eq 'Running' -and (Get-Process -Id $svc.ProcessId).Path -eq $app
+            } until ($installed -or [datetime]::UtcNow -gt $deadline)
+            if (!$installed) { throw 'Installation not confirmed at the protected path' }
+            Write-Host "Installed $app with running service PID=$($svc.ProcessId)"
+            Assert-Runner
+            Assert-Isolation
+            $ui = Start-Process -FilePath $app -PassThru
+            $deadline = [datetime]::UtcNow.AddSeconds(35)
+            do {
+              Start-Sleep 1
+              $ui.Refresh()
+              if ($ui.HasExited) { throw "Inconclusive: launch PID exited ($($ui.ExitCode)); startup unconfirmed" }
+            } until ($ui.MainWindowHandle -ne [IntPtr]::Zero -or [datetime]::UtcNow -gt $deadline)
+            if ($ui.MainWindowHandle -eq [IntPtr]::Zero) { throw 'Inconclusive: no visible main window on hosted runner' }
+            Start-Sleep 10
+            $ui.Refresh()
+            if ($ui.HasExited -or $ui.MainWindowHandle -eq [IntPtr]::Zero -or !$ui.Responding) { throw 'No sustained responsive window' }
+            Write-Host "Responsive PID=$($ui.Id). Visual and remote-session tests NOT performed."
+            Assert-Isolation
+            Assert-Runner
+          } finally {
+            # If policy drifted, stop rather than execute another binary. The hosted VM is discarded.
+            Assert-Isolation
+            try {
+              if ((Registration) -or (Test-Path $app)) {
+                if ($msi) { RunChecked $engine "/x `"$setup`" /qn /norestart /L*v uninstall.log" }
+                elseif (Test-Path $app) { $removeCode = RunChecked $app '--uninstall' -ExeRemoval }
+                else { throw 'Missing EXE uninstaller' }
+              } elseif ($installed) { throw 'Inconclusive: installation vanished before uninstall' }
+            } finally {
+              # The EXE script may kill its caller before completing registry and file cleanup.
+              $deadline = [datetime]::UtcNow.AddSeconds(60)
+              $clean = 0
+              do {
+                Start-Sleep 3
+                $left = @(Residue)
+                if ($left.Count) { $clean = 0 } else { $clean++ }
+              } until ($clean -ge 3 -or [datetime]::UtcNow -ge $deadline)
+              foreach ($log in 'install.log','uninstall.log') {
+                if (Test-Path $log) { Select-String -Path $log -Pattern 'Return value 3|MainEngineThread is returning' | Select-Object -Last 5 }
+              }
+              foreach ($base in $env:APPDATA,$env:LOCALAPPDATA,$env:ProgramData) {
+                if (Test-Path "$base\$name") { Write-Warning "Retained application data under $base\$name" }
+              }
+              if ($left.Count) { throw "Removal failed. Leftovers: $($left -join ', ')" }
+              if ($clean -lt 3) { throw 'Inconclusive: cleanup did not stabilize' }
+              Write-Host 'Three clean machine-level checks including service, registration, association, processes and install folder'
+              Assert-Isolation
+              Assert-Runner
+            }
+            if (!$msi -and $installed -and $removeCode -ne 0) {
+              throw "Inconclusive: EXE exit $removeCode despite clean removal. Self-termination possible but unproven."
+            }
+          }
