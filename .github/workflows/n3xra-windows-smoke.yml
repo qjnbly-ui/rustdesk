@@ -5,7 +5,7 @@ permissions:
 
 jobs:
   smoke:
-    if: github.repository == 'qjnbly-ui/rustdesk' && github.ref == 'refs/heads/master'
+    if: github.repository == 'qjnbly-ui/rustdesk' && github.ref == 'refs/heads/diagnostic/windows-firewall-profile'
     runs-on: windows-2022
     timeout-minutes: 19
     strategy:
@@ -65,7 +65,7 @@ jobs:
             if ($LASTEXITCODE -ne 0) { throw "SignTool exit $LASTEXITCODE for $file" }
           }
 
-      - name: Isolate VM, install, check startup and verify removal
+      - name: Diagnose profile-specific blocks and always fail before installation
         timeout-minutes: 11
         run: |
           $ErrorActionPreference = 'Stop'
@@ -227,82 +227,73 @@ jobs:
             if (Test-Path "$env:ProgramData\Microsoft\Windows\Start Menu\Programs\$name") { 'start menu' }
             if (Test-Path "$env:ProgramData\Microsoft\Windows\Start Menu\Programs\Startup\$name Tray.lnk") { 'tray link' }
           }
-          function RunChecked($file, $arguments, [switch]$ExeRemoval) {
-            $p = Start-Process -FilePath $file -ArgumentList $arguments -PassThru
-            if (!$p.WaitForExit(90000)) { throw "Timeout: $file" }
-            $code = $p.ExitCode
-            Write-Host "$file PID=$($p.Id) exit=$code"
-            if ($null -eq $code) { throw "Inconclusive: missing exit status for $file" }
-            if ($ExeRemoval) { return $code }
-            if ($code -ne 0) { throw "Unexpected exit $code from $file" }
+          # Diagnostic copy only. There is no install, launch or removal command in this job.
+          function Read-ProfileMask {
+            $mask = [int](New-Object -ComObject HNetCfg.FwPolicy2).CurrentProfileTypes
+            if ($mask -lt 1 -or $mask -gt 7) { throw "Inconclusive: invalid active mask $mask" }
+            return $mask
+          }
+          function Write-ProfileSnapshot($phase, $expectedRules) {
+            $before = Read-ProfileMask
+            $profiles = @(Get-NetFirewallProfile -PolicyStore ActiveStore)
+            $rules = @(Get-NetFirewallRule -PolicyStore ActiveStore | Where-Object { $expectedRules.ContainsKey($_.Name) })
+            Write-Host "phase=$phase mask=$before profiles=$($profiles.Count) expectedRules=$($expectedRules.Count) observedRules=$($rules.Count)"
+            foreach ($p in $profiles) {
+              $active = ($before -band $bits[[string]$p.Name]) -ne 0
+              $excluded = @($p.DisabledInterfaceAliases | Where-Object { $_ }).Count
+              Write-Host "profile=$($p.Name) active=$active enabled=$($p.Enabled) inboundRules=$($p.AllowInboundRules) localRules=$($p.AllowLocalFirewallRules) defaultIn=$($p.DefaultInboundAction) defaultOut=$($p.DefaultOutboundAction) excludedInterfaces=$excluded"
+            }
+            foreach ($key in ($expectedRules.Keys | Sort-Object)) {
+              $item = $expectedRules[$key]
+              $found = @($rules | Where-Object Name -EQ $key)
+              Write-Host "$key expectedProfile=$($item.Scope) direction=$($item.Spec.Direction) matches=$($found.Count)"
+              foreach ($rule in $found) {
+                $raw = $rule.CimInstanceProperties['EnforcementStatus'].Value
+                Write-Host "$key profile=$($rule.Profile) enabled=$($rule.Enabled) action=$($rule.Action) direction=$($rule.Direction) primary=$($rule.PrimaryStatus) code=$($rule.StatusCode) enforcement=[$($rule.EnforcementStatus -join ',')] raw=[$($raw -join ',')]"
+                # Do not print program paths, IPs, interface names or unrestricted CIM output.
+                try {
+                  $program = @($rule | Get-NetFirewallApplicationFilter)
+                  $ip = @($rule | Get-NetFirewallAddressFilter)
+                  $ports = @($rule | Get-NetFirewallPortFilter)
+                  $service = @($rule | Get-NetFirewallServiceFilter)
+                  $iface = @($rule | Get-NetFirewallInterfaceFilter)
+                  $kind = @($rule | Get-NetFirewallInterfaceTypeFilter)
+                  $programOK = $program.Count -eq 1 -and $program[0].Program -eq $item.Spec.Program
+                  $addressOK = $ip.Count -eq 1 -and ($ip[0].LocalAddress -join ',') -eq 'Any' -and ($ip[0].RemoteAddress -join ',') -eq $item.Spec.RemoteAddress
+                  $portsOK = $ports.Count -eq 1 -and $ports[0].Protocol -eq 'Any' -and ($ports[0].LocalPort -join ',') -eq 'Any' -and ($ports[0].RemotePort -join ',') -eq 'Any'
+                  $serviceOK = $service.Count -eq 1 -and $service[0].Service -eq 'Any'
+                  $ifaceOK = $iface.Count -eq 1 -and ($iface[0].InterfaceAlias -join ',') -eq 'Any' -and $kind.Count -eq 1 -and ($kind[0].InterfaceType -join ',') -eq 'Any'
+                  Write-Host "$key programMatch=$programOK addressMatch=$addressOK allPortsAndProtocols=$portsOK allServices=$serviceOK allInterfaces=$ifaceOK"
+                } catch { Write-Host "$key inconclusive: associated filters unavailable" }
+              }
+            }
+            $after = Read-ProfileMask
+            Write-Host "phase=$phase endMask=$after"
+            if ($before -ne $after -or $after -ne $initialMask) { throw 'Inconclusive: active profiles changed' }
           }
           if (Residue) { throw 'Runner was not clean' }
           Assert-Runner
           Enable-Isolation
           Assert-Runner
-          Assert-Isolation
-          $installed = $false
-          $removeCode = $null
-          try {
-            if ($msi) { RunChecked $engine "/i `"$setup`" /qn /norestart /L*v install.log" }
-            else { RunChecked $setup '--silent-install' }
-            # A zero wrapper exit alone is insufficient. Require the installed service and registration.
-            $deadline = [datetime]::UtcNow.AddSeconds(60)
-            do {
-              Start-Sleep 2
-              $svc = Get-CimInstance Win32_Service -Filter "Name='$name'"
-              $installed = (Test-Path $app -PathType Leaf) -and @(Registration).Count -eq 1 -and
-                $svc.State -eq 'Running' -and (Get-Process -Id $svc.ProcessId).Path -eq $app
-            } until ($installed -or [datetime]::UtcNow -gt $deadline)
-            if (!$installed) { throw 'Installation not confirmed at the protected path' }
-            Write-Host "Installed $app with running service PID=$($svc.ProcessId)"
-            Assert-Runner
-            Assert-Isolation
-            $ui = Start-Process -FilePath $app -PassThru
-            $deadline = [datetime]::UtcNow.AddSeconds(35)
-            do {
-              Start-Sleep 1
-              $ui.Refresh()
-              if ($ui.HasExited) { throw "Inconclusive: launch PID exited ($($ui.ExitCode)); startup unconfirmed" }
-            } until ($ui.MainWindowHandle -ne [IntPtr]::Zero -or [datetime]::UtcNow -gt $deadline)
-            if ($ui.MainWindowHandle -eq [IntPtr]::Zero) { throw 'Inconclusive: no visible main window on hosted runner' }
-            Start-Sleep 10
-            $ui.Refresh()
-            if ($ui.HasExited -or $ui.MainWindowHandle -eq [IntPtr]::Zero -or !$ui.Responding) { throw 'No sustained responsive window' }
-            Write-Host "Responsive PID=$($ui.Id). Visual and remote-session tests NOT performed."
-            Assert-Isolation
-            Assert-Runner
-          } finally {
-            # If policy drifted, stop rather than execute another binary. The hosted VM is discarded.
-            Assert-Isolation
-            try {
-              if ((Registration) -or (Test-Path $app)) {
-                if ($msi) { RunChecked $engine "/x `"$setup`" /qn /norestart /L*v uninstall.log" }
-                elseif (Test-Path $app) { $removeCode = RunChecked $app '--uninstall' -ExeRemoval }
-                else { throw 'Missing EXE uninstaller' }
-              } elseif ($installed) { throw 'Inconclusive: installation vanished before uninstall' }
-            } finally {
-              # The EXE script may kill its caller before completing registry and file cleanup.
-              $deadline = [datetime]::UtcNow.AddSeconds(60)
-              $clean = 0
-              do {
-                Start-Sleep 3
-                $left = @(Residue)
-                if ($left.Count) { $clean = 0 } else { $clean++ }
-              } until ($clean -ge 3 -or [datetime]::UtcNow -ge $deadline)
-              foreach ($log in 'install.log','uninstall.log') {
-                if (Test-Path $log) { Select-String -Path $log -Pattern 'Return value 3|MainEngineThread is returning' | Select-Object -Last 5 }
-              }
-              foreach ($base in $env:APPDATA,$env:LOCALAPPDATA,$env:ProgramData) {
-                if (Test-Path "$base\$name") { Write-Warning "Retained application data under $base\$name" }
-              }
-              if ($left.Count) { throw "Removal failed. Leftovers: $($left -join ', ')" }
-              if ($clean -lt 3) { throw 'Inconclusive: cleanup did not stabilize' }
-              Write-Host 'Three clean machine-level checks including service, registration, association, processes and install folder'
-              Assert-Isolation
-              Assert-Runner
-            }
-            if (!$msi -and $installed -and $removeCode -ne 0) {
-              throw "Inconclusive: EXE exit $removeCode despite clean removal. Self-termination possible but unproven."
+          $bits = @{ Domain=1; Private=2; Public=4 }
+          $initialMask = Read-ProfileMask
+          $expected = @{}
+          foreach ($key in $blocks.Keys) {
+            $expected[$key] = @{ Scope='Any'; Spec=$blocks[$key] }
+          }
+          if ($expected.Count -ne 16) { throw 'Incomplete baseline block inventory' }
+          Write-ProfileSnapshot 'baseline' $expected
+          # Add only blocks. Keep the original Any rules and their assertion inventory unchanged.
+          foreach ($scope in 'Domain','Private','Public') {
+            foreach ($key in ($blocks.Keys | Sort-Object)) {
+              $spec = $blocks[$key]
+              $id = "$key-$scope"
+              New-NetFirewallRule -Name $id -DisplayName $id -Profile $scope -Enabled True -Action Block @spec | Out-Null
+              $expected[$id] = @{ Scope=$scope; Spec=$spec }
             }
           }
+          if ($expected.Count -ne 64) { throw 'Incomplete diagnostic block inventory' }
+          Write-ProfileSnapshot 'with-scoped-blocks' $expected
+          Assert-Runner
+          Assert-Isolation
+          throw 'Diagnostic only: unconditional stop. No installer execution or coverage approval.'
