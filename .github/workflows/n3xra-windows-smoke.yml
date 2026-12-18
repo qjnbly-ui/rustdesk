@@ -121,13 +121,43 @@ jobs:
             if ($old) { $old | Disable-NetFirewallRule }
             Set-NetFirewallProfile -Profile Domain,Private,Public -Enabled True -AllowInboundRules True -DefaultInboundAction Block -DefaultOutboundAction Block
           }
+          function Write-IsolationEvidence($profileSet, $enabledRules) {
+            # Use only the failing ActiveStore snapshot. Never dump CIM objects, paths or free-text status.
+            try {
+              Write-Host "ActiveStore profiles=$($profileSet.Count) expected=3"
+              foreach ($p in $profileSet) {
+                Write-Host "profile=$($p.Name) enabled=$($p.Enabled) inboundRules=$($p.AllowInboundRules) localRules=$($p.AllowLocalFirewallRules) defaultIn=$($p.DefaultInboundAction) defaultOut=$($p.DefaultOutboundAction)"
+              }
+              if ($null -eq $enabledRules) { return }
+              foreach ($id in ($blocks.Keys | Sort-Object)) {
+                $expected = $blocks[$id].Direction
+                $matchesForId = @($enabledRules | Where-Object Name -EQ $id)
+                Write-Host "$id enabledMatches=$($matchesForId.Count) expected=1/Any/Block/$expected/Full"
+                foreach ($rule in $matchesForId) {
+                  $failed = @(
+                    if ($matchesForId.Count -ne 1) { 'count' }
+                    if ($rule.Profile -ne 'Any') { 'profile' }
+                    if ($rule.Action -ne 'Block') { 'action' }
+                    if ($rule.Direction -ne $expected) { 'direction' }
+                    if ($rule.EnforcementStatus -ne 'Full') { 'enforcement' }
+                  )
+                  $raw = $rule.CimInstanceProperties['EnforcementStatus'].Value
+                  $type = if ($null -eq $rule.EnforcementStatus) { 'null' } else { $rule.EnforcementStatus.GetType().Name }
+                  Write-Host "$id failed=[$($failed -join ',')] enabled=$($rule.Enabled) profile=$($rule.Profile) action=$($rule.Action) direction=$($rule.Direction) enforcement=[$($rule.EnforcementStatus -join ',')] type=$type raw=[$($raw -join ',')] primary=$($rule.PrimaryStatus) code=$($rule.StatusCode)"
+                }
+              }
+            } catch { Write-Host 'Incomplete diagnostic snapshot. Original isolation failure retained.' }
+          }
           function Assert-Isolation {
             if ((Get-Service MpsSvc).Status -ne 'Running') { throw 'Firewall service unavailable' }
             $profiles = @(Get-NetFirewallProfile -PolicyStore ActiveStore)
             if ($profiles.Count -ne 3 -or ($profiles | Where-Object {
               $_.Enabled -ne 'True' -or $_.AllowInboundRules -ne 'True' -or
               $_.DefaultInboundAction -ne 'Block' -or $_.DefaultOutboundAction -ne 'Block'
-            })) { throw 'Default deny not effective' }
+            })) {
+              Write-IsolationEvidence $profiles $null
+              throw 'Default deny not effective'
+            }
             $rules = @(Get-NetFirewallRule -PolicyStore ActiveStore -Enabled True)
             if ($blocks.Count -ne (2 * ($targets.Count + 1))) { throw 'Incomplete block set' }
             foreach ($key in $blocks.Keys) {
@@ -135,6 +165,7 @@ jobs:
               $r = @($rules | Where-Object Name -EQ $key)
               if ($r.Count -ne 1 -or $r[0].Profile -ne 'Any' -or $r[0].Action -ne 'Block' -or
                   $r[0].Direction -ne $spec.Direction -or $r[0].EnforcementStatus -ne 'Full') {
+                Write-IsolationEvidence $profiles $rules
                 throw "Block not enforced: $key"
               }
               $ip = $r | Get-NetFirewallAddressFilter
