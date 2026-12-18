@@ -5,7 +5,10 @@
 #   - macOS aarch64 and x86_64: dmg containing N3XRA-Support.app
 # Results are uploaded as workflow artifacts; nothing is published to a release.
 #
-# macOS builds are signed and notarized; Windows signing remains off.
+# macOS builds are signed and notarized. Windows builds are unsigned unless a manual run of
+# n3xra/preset asks for Windows signing (windows_signing: sign). Signing then happens in separate
+# jobs that hold the Azure OIDC permission and never check out or run the source: they only sign
+# files the build jobs uploaded. windows_signing: auth-test only checks the Azure sign-in.
 #
 # Runs on N3XRA's public fork (qjnbly-ui), where Actions minutes are free. Quentin approved
 # the public fork on 2026-12-17.
@@ -17,6 +20,12 @@ name: Build N3XRA Support
 
 on:
   workflow_dispatch:
+    inputs:
+      windows_signing:
+        description: "Windows signing: off, auth-test (Azure sign-in only, nothing signed) or sign (paid, about 17 signatures)"
+        type: choice
+        options: ["off", "auth-test", "sign"]
+        default: "off"
   push:
     branches:
       - n3xra/preset
@@ -26,8 +35,9 @@ on:
       - "docs/**"
 
 # A newer push cancels an older build still running on the same branch.
+# A signing run gets its own group, so a push can't cancel it partway through signing.
 concurrency:
-  group: n3xra-build-${{ github.ref }}
+  group: n3xra-build-${{ github.ref }}${{ (inputs.windows_signing == 'sign' || inputs.windows_signing == 'auth-test') && '-signing' || '' }}
   cancel-in-progress: true
 
 env:
@@ -45,15 +55,28 @@ env:
   VCPKG_COMMIT_ID: "9e593bb18ea69cc5095e012465dcd675a822ed0d"
   VCPKG_CMAKE_VERSION: "4.3.0"
   VERSION: "1.5.3"
-  #signing keys env variable checks
-  MACOS_P12_BASE64: "${{ secrets.MACOS_P12_BASE64 }}"
+  # Top-level files of the Windows app folder, by origin. Signed by N3XRA: compiled from source in
+  # this workflow (Flutter runner and plugins, Cargo, MSBuild). Left exactly as shipped: prebuilt
+  # downloads (RustDesk's Flutter engine and printer adapter). The driver folders (usbmmidd_v2,
+  # drivers/) are never touched. Any other top-level exe or dll fails a signing run.
+  N3XRA_WIN_SIGN_FILES: >-
+    N3XRA-Support.exe librustdesk.dll dylib_virtual_display.dll WindowInjection.dll
+    desktop_drop_plugin.dll desktop_multi_window_plugin.dll file_selector_windows_plugin.dll
+    flutter_custom_cursor_plugin.dll flutter_gpu_texture_renderer_plugin.dll
+    screen_retriever_plugin.dll texture_rgba_renderer_plugin.dll uni_links_desktop_plugin.dll
+    url_launcher_windows_plugin.dll window_manager_plugin.dll window_size_plugin.dll
+  N3XRA_WIN_PRESERVE_FILES: "flutter_windows.dll printer_driver_adapter.dll"
   SIGN_BASE_URL: "${{ secrets.SIGN_BASE_URL }}-2"
 
 jobs:
   generate-bridge:
+    # An auth-test run only checks the Azure sign-in; nothing is built.
+    if: inputs.windows_signing != 'auth-test'
     uses: ./.github/workflows/bridge.yml
 
   build-RustDeskTempTopMostWindow:
+    # An auth-test run only checks the Azure sign-in; nothing is built.
+    if: inputs.windows_signing != 'auth-test'
     uses: ./.github/workflows/third-party-RustDeskTempTopMostWindow.yml
     with:
       upload-artifact: true
@@ -63,6 +86,8 @@ jobs:
       target_version: Windows10
 
   build-for-windows-flutter:
+    # An auth-test run only checks the Azure sign-in; nothing is built.
+    if: inputs.windows_signing != 'auth-test'
     name: ${{ matrix.job.target }}
     needs: [build-RustDeskTempTopMostWindow, generate-bridge]
     runs-on: ${{ matrix.job.os }}
@@ -240,16 +265,6 @@ jobs:
           name: topmostwindow-artifacts-x64
           path: "./rustdesk"
 
-      # OFF until Quentin has a Windows code-signing certificate (Microsoft Trusted Signing,
-      # about $10/month). This is upstream's sign-server call; replace it with a Trusted
-      # Signing step when turning signing on.
-      - name: Sign rustdesk files
-        if: env.N3XRA_SIGN == 'true' && env.SIGN_BASE_URL != '-2'
-        shell: bash
-        run: |
-          pip3 install requests argparse
-          BASE_URL=${{ env.SIGN_BASE_URL }} SECRET_KEY=${{ secrets.SIGN_SECRET_KEY }} python3 res/job.py sign_files ./rustdesk/
-
       - name: Upload portable folder
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
@@ -283,13 +298,6 @@ jobs:
           mv $msi.FullName ../../SignOutput/n3xra-support-${{ env.VERSION }}-${{ matrix.job.arch }}.msi
           sha256sum ../../SignOutput/n3xra-support-*.msi
 
-      # OFF until Quentin has a Windows code-signing certificate (see "Sign rustdesk files").
-      - name: Sign rustdesk self-extracted file
-        if: env.N3XRA_SIGN == 'true' && env.SIGN_BASE_URL != '-2'
-        shell: bash
-        run: |
-          BASE_URL=${{ env.SIGN_BASE_URL }} SECRET_KEY=${{ secrets.SIGN_SECRET_KEY }} python3 res/job.py sign_files ./SignOutput
-
       - name: Upload Windows installers
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
@@ -299,9 +307,290 @@ jobs:
             ./SignOutput/n3xra-support-*.msi
           if-no-files-found: error
 
+  # ---- Windows signing: manual runs of n3xra/preset only ------------------------------------
+  windows-signing-preflight:
+    name: Windows signing preflight
+    if: github.event_name == 'workflow_dispatch' && (inputs.windows_signing == 'sign' || inputs.windows_signing == 'auth-test')
+    runs-on: ubuntu-22.04
+    permissions: {}
+    steps:
+      - name: Check the signing request
+        shell: bash
+        env:
+          AZURE_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
+          AZURE_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID }}
+          AZURE_SUBSCRIPTION_ID: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+          AZURE_SIGNING_ENDPOINT: ${{ vars.AZURE_SIGNING_ENDPOINT }}
+          AZURE_SIGNING_ACCOUNT: ${{ vars.AZURE_SIGNING_ACCOUNT }}
+          AZURE_CERT_PROFILE: ${{ vars.AZURE_CERT_PROFILE }}
+        run: |
+          if [ "$GITHUB_REF" != "refs/heads/n3xra/preset" ]; then
+            echo "::error::Windows signing runs only on n3xra/preset (Azure trusts only that branch); this run is on $GITHUB_REF."; exit 1
+          fi
+          missing=""
+          for v in AZURE_TENANT_ID AZURE_CLIENT_ID AZURE_SUBSCRIPTION_ID AZURE_SIGNING_ENDPOINT AZURE_SIGNING_ACCOUNT AZURE_CERT_PROFILE; do
+            [ -n "${!v}" ] || missing="$missing $v"
+          done
+          if [ -n "$missing" ]; then echo "::error::Windows signing was requested but these repository variables are not set:$missing"; exit 1; fi
+          echo "Signing request OK"
+
+  windows-signing-auth-test:
+    name: Windows signing sign-in test
+    needs: [windows-signing-preflight]
+    if: github.event_name == 'workflow_dispatch' && inputs.windows_signing == 'auth-test' && github.ref == 'refs/heads/n3xra/preset'
+    runs-on: windows-2022
+    permissions:
+      id-token: write
+    steps:
+      - name: Azure login
+        uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Confirm the session
+        shell: pwsh
+        run: |
+          az account show --output none
+          if ($LASTEXITCODE -ne 0) { throw "Azure sign-in did not produce a usable session." }
+          "Azure sign-in works for this branch. Nothing was signed."
+
+  # Signs the app files the build job uploaded, before packaging. No checkout: nothing from the
+  # build is executed here, files are only hashed, signed and checked.
+  windows-sign-app:
+    name: Windows signing - app files
+    needs: [windows-signing-preflight, build-for-windows-flutter]
+    if: github.event_name == 'workflow_dispatch' && inputs.windows_signing == 'sign' && github.ref == 'refs/heads/n3xra/preset'
+    runs-on: windows-2022
+    permissions:
+      id-token: write
+    steps:
+      - name: Download the unsigned app folder
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: n3xra-support-${{ env.VERSION }}-windows-x86_64-portable
+          path: ./rustdesk
+
+      - name: List the files to sign
+        id: inventory
+        shell: pwsh
+        run: |
+          $root = (Resolve-Path ./rustdesk).Path
+          $sign = $env:N3XRA_WIN_SIGN_FILES -split '\s+' | Where-Object { $_ }
+          $keep = $env:N3XRA_WIN_PRESERVE_FILES -split '\s+' | Where-Object { $_ }
+          $found = Get-ChildItem $root -File | Where-Object { $_.Extension -in '.exe','.dll' } | ForEach-Object Name
+          $unknown = $found | Where-Object { $_ -notin $sign -and $_ -notin $keep }
+          $absent = ($sign + $keep) | Where-Object { $_ -notin $found }
+          if ($unknown) { throw "Unlisted Windows binaries (decide whether N3XRA signs them): $($unknown -join ', ')" }
+          if ($absent) { throw "Expected Windows binaries are missing: $($absent -join ', ')" }
+          $untouched = @(Get-ChildItem $root -File -Recurse | Where-Object { $_.Name -notin $sign -or $_.DirectoryName -ne $root })
+          $untouched | ForEach-Object { "{0} {1}" -f (Get-FileHash $_.FullName -Algorithm SHA256).Hash, $_.FullName } | Set-Content "$env:RUNNER_TEMP/untouched.sha256"
+          $untouched | Where-Object { $_.Extension -in '.exe','.dll','.sys','.cat' } | ForEach-Object { $s = Get-AuthenticodeSignature $_.FullName; "left as shipped: {0}  {1}  {2}" -f $s.Status, $s.SignerCertificate.Subject, $_.FullName.Substring($root.Length + 1) }
+          $sign | ForEach-Object { if ((Get-AuthenticodeSignature (Join-Path $root $_)).Status -ne 'NotSigned') { throw "$_ already carries a signature; check its origin before N3XRA signs it." } }
+          "files<<N3XRA_EOF" >> $env:GITHUB_OUTPUT
+          $sign | ForEach-Object { Join-Path $root $_ } >> $env:GITHUB_OUTPUT
+          "N3XRA_EOF" >> $env:GITHUB_OUTPUT
+          "Signing $($sign.Count) files; leaving $($untouched.Count) files untouched."
+
+      - name: Azure login
+        uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Sign app files
+        uses: azure/artifact-signing-action@c7ab2a863ab5f9a846ddb8265964877ef296ee82 # v2.0.0
+        with:
+          endpoint: ${{ vars.AZURE_SIGNING_ENDPOINT }}
+          signing-account-name: ${{ vars.AZURE_SIGNING_ACCOUNT }}
+          certificate-profile-name: ${{ vars.AZURE_CERT_PROFILE }}
+          files: ${{ steps.inventory.outputs.files }}
+          file-digest: SHA256
+          timestamp-rfc3161: http://timestamp.acs.microsoft.com
+          timestamp-digest: SHA256
+          description: N3XRA Support
+          description-url: https://www.n3xra.com/remote-support/
+
+      - name: Check app signatures
+        shell: pwsh
+        run: |
+          function Test-N3xraSignature($path) {
+            $sig = Get-AuthenticodeSignature $path
+            $subject = "$($sig.SignerCertificate.Subject)"
+            $ok = $sig.Status -eq 'Valid' -and $subject -match '(^|, )(CN|O)=N3XRA LLC(,|$)' -and $null -ne $sig.TimeStamperCertificate
+            "{0}  {1}  timestamp={2}  {3}" -f $sig.Status, $subject, ($null -ne $sig.TimeStamperCertificate), (Split-Path $path -Leaf) | Write-Host
+            return $ok
+          }
+          $root = (Resolve-Path ./rustdesk).Path
+          $sign = $env:N3XRA_WIN_SIGN_FILES -split '\s+' | Where-Object { $_ }
+          $bad = @($sign | Where-Object { -not (Test-N3xraSignature (Join-Path $root $_)) })
+          if ($bad) { throw "Not validly signed by N3XRA LLC with a timestamp: $($bad -join ', ')" }
+          $changed = Get-Content "$env:RUNNER_TEMP/untouched.sha256" | ForEach-Object { $h, $p = $_ -split ' ', 2; if ((Get-FileHash $p -Algorithm SHA256).Hash -ne $h) { $p } }
+          if ($changed) { throw "Signing changed files it must leave alone: $($changed -join ', ')" }
+          "All $($sign.Count) app files signed by N3XRA LLC and timestamped; other files unchanged."
+
+      - name: Upload the signed app folder
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: n3xra-support-${{ env.VERSION }}-windows-x86_64-signed-portable
+          path: rustdesk
+          if-no-files-found: error
+
+  # Builds the setup exe and MSI from the signed app folder. No Azure permission here.
+  windows-package-signed:
+    name: Windows signing - package
+    needs: [windows-sign-app]
+    if: github.event_name == 'workflow_dispatch' && inputs.windows_signing == 'sign' && github.ref == 'refs/heads/n3xra/preset'
+    runs-on: windows-2022
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout source code
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          submodules: recursive
+
+      - name: Download the signed app folder
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: n3xra-support-${{ env.VERSION }}-windows-x86_64-signed-portable
+          path: ./rustdesk
+
+      - name: Check the app folder is signed
+        shell: pwsh
+        run: |
+          function Test-N3xraSignature($path) {
+            $sig = Get-AuthenticodeSignature $path
+            $subject = "$($sig.SignerCertificate.Subject)"
+            $ok = $sig.Status -eq 'Valid' -and $subject -match '(^|, )(CN|O)=N3XRA LLC(,|$)' -and $null -ne $sig.TimeStamperCertificate
+            "{0}  {1}  timestamp={2}  {3}" -f $sig.Status, $subject, ($null -ne $sig.TimeStamperCertificate), (Split-Path $path -Leaf) | Write-Host
+            return $ok
+          }
+          $sign = $env:N3XRA_WIN_SIGN_FILES -split '\s+' | Where-Object { $_ }
+          $bad = @($sign | Where-Object { -not (Test-N3xraSignature (Join-Path (Resolve-Path ./rustdesk).Path $_)) })
+          if ($bad) { throw "The app folder to package is not fully signed: $($bad -join ', ')" }
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@e97e2d8cc328f1b50210efc529dca0028893a2d9 # v1
+        with:
+          toolchain: ${{ env.SCITER_RUST_VERSION }}
+          targets: x86_64-pc-windows-msvc
+
+      - name: Build self-extracted executable
+        shell: bash
+        run: |
+          sed -i '/dpiAware/d' res/manifest.xml
+          pushd ./libs/portable
+          pip3 install -r requirements.txt
+          python3 ./generate.py -f ../../rustdesk/ -o . -e ../../rustdesk/N3XRA-Support.exe
+          popd
+          mkdir -p ./SignOutput
+          mv ./target/release/rustdesk-portable-packer.exe ./SignOutput/n3xra-support-${{ env.VERSION }}-x86_64.exe
+
+      - name: Add MSBuild to PATH
+        uses: microsoft/setup-msbuild@6fb02220983dee41ce7ae257b6f4d8f9bf5ed4ce # v2
+        with:
+          msbuild-architecture: x86
+
+      - name: Build msi
+        run: |
+          pushd ./res/msi
+          python preprocess.py --arp -d ../../rustdesk --app-name N3XRA-Support -m "N3XRA"
+          nuget restore msi.sln
+          msbuild msi.sln -p:Configuration=Release -p:Platform=x64 /p:TargetVersion=Windows10
+          $msi = Get-ChildItem ./Package/bin/*/Release/en-us/Package.msi | Select-Object -First 1
+          mv $msi.FullName ../../SignOutput/n3xra-support-${{ env.VERSION }}-x86_64.msi
+
+      - name: Upload installers to sign
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: n3xra-support-${{ env.VERSION }}-windows-x86_64-installers-to-sign
+          path: |
+            ./SignOutput/n3xra-support-${{ env.VERSION }}-x86_64.exe
+            ./SignOutput/n3xra-support-${{ env.VERSION }}-x86_64.msi
+          if-no-files-found: error
+
+  # Signs the setup exe and MSI. No checkout; the installers are only signed and checked.
+  windows-sign-installers:
+    name: Windows signing - installers
+    needs: [windows-package-signed]
+    if: github.event_name == 'workflow_dispatch' && inputs.windows_signing == 'sign' && github.ref == 'refs/heads/n3xra/preset'
+    runs-on: windows-2022
+    permissions:
+      id-token: write
+    steps:
+      - name: Download installers to sign
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: n3xra-support-${{ env.VERSION }}-windows-x86_64-installers-to-sign
+          path: ./SignOutput
+
+      - name: Check the installers
+        shell: pwsh
+        run: |
+          $expected = "n3xra-support-$env:VERSION-x86_64.exe", "n3xra-support-$env:VERSION-x86_64.msi"
+          $found = Get-ChildItem ./SignOutput -File -Recurse | ForEach-Object Name
+          if ((Compare-Object $expected $found)) { throw "Expected exactly $($expected -join ' and '); found: $($found -join ', ')" }
+
+      - name: Azure login
+        uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Sign setup exe and MSI
+        uses: azure/artifact-signing-action@c7ab2a863ab5f9a846ddb8265964877ef296ee82 # v2.0.0
+        with:
+          endpoint: ${{ vars.AZURE_SIGNING_ENDPOINT }}
+          signing-account-name: ${{ vars.AZURE_SIGNING_ACCOUNT }}
+          certificate-profile-name: ${{ vars.AZURE_CERT_PROFILE }}
+          files: |
+            ${{ github.workspace }}\SignOutput\n3xra-support-${{ env.VERSION }}-x86_64.exe
+            ${{ github.workspace }}\SignOutput\n3xra-support-${{ env.VERSION }}-x86_64.msi
+          file-digest: SHA256
+          timestamp-rfc3161: http://timestamp.acs.microsoft.com
+          timestamp-digest: SHA256
+          description: N3XRA Support
+          description-url: https://www.n3xra.com/remote-support/
+
+      - name: Check installer signatures, then write checksums
+        shell: pwsh
+        run: |
+          function Test-N3xraSignature($path) {
+            $sig = Get-AuthenticodeSignature $path
+            $subject = "$($sig.SignerCertificate.Subject)"
+            $ok = $sig.Status -eq 'Valid' -and $subject -match '(^|, )(CN|O)=N3XRA LLC(,|$)' -and $null -ne $sig.TimeStamperCertificate
+            "{0}  {1}  timestamp={2}  {3}" -f $sig.Status, $subject, ($null -ne $sig.TimeStamperCertificate), (Split-Path $path -Leaf) | Write-Host
+            return $ok
+          }
+          $files = @(Get-ChildItem ./SignOutput -File | Where-Object { $_.Extension -in '.exe','.msi' })
+          if ($files.Count -ne 2) { throw "Expected 2 installers, found $($files.Count)" }
+          $bad = @($files | Where-Object { -not (Test-N3xraSignature $_.FullName) })
+          if ($bad) { throw "Not validly signed by N3XRA LLC with a timestamp: $($bad.Name -join ', ')" }
+          Push-Location ./SignOutput
+          $files | ForEach-Object { "{0}  {1}" -f (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower(), $_.Name } | Set-Content -Encoding ascii SHA256SUMS.txt
+          Get-Content SHA256SUMS.txt
+          Pop-Location
+
+      - name: Upload signed installers
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: n3xra-support-${{ env.VERSION }}-windows-x86_64-signed-installers
+          path: |
+            ./SignOutput/n3xra-support-${{ env.VERSION }}-x86_64.exe
+            ./SignOutput/n3xra-support-${{ env.VERSION }}-x86_64.msi
+            ./SignOutput/SHA256SUMS.txt
+          if-no-files-found: error
+
   build-for-macOS:
+    # An auth-test run only checks the Azure sign-in; nothing is built.
+    if: inputs.windows_signing != 'auth-test'
     env:
       N3XRA_SIGN: "true"
+      MACOS_P12_BASE64: "${{ secrets.MACOS_P12_BASE64 }}"
     name: ${{ matrix.job.target }}
     runs-on: ${{ matrix.job.os }}
     needs: [generate-bridge]
