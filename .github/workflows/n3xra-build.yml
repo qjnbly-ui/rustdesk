@@ -355,7 +355,22 @@ jobs:
           security default-keychain -s rustdesk.keychain
           security find-identity -v
 
+      # Homebrew no longer has bottles for Intel macOS, so `brew install llvm` compiles LLVM
+      # from source for hours. Nothing below uses brew's keg-only llvm; create-dmg is a script.
+      - name: Install build runtime (Intel)
+        if: ${{ matrix.job.arch == 'x86_64' }}
+        run: |
+          git clone --depth 1 --branch v1.2.3 https://github.com/create-dmg/create-dmg "$RUNNER_TEMP/create-dmg"
+          make -C "$RUNNER_TEMP/create-dmg" install prefix="$HOME/.local"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          if command -v pkg-config &>/dev/null; then
+              echo "pkg-config is already installed"
+          else
+              brew install pkg-config
+          fi
+
       - name: Install build runtime
+        if: ${{ matrix.job.arch != 'x86_64' }}
         run: |
           brew install llvm create-dmg
           # pkg-config is handled in a separate step, because it may be already installed by `macos-latest`(14.7.1) runner
