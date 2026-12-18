@@ -48,3 +48,14 @@ A dated log of changes and decisions, newest last. Add an entry for every change
 - Quentin then changed the plan. He wants "the best way, it's easy, and it doesn't cost much." **Build only in GitHub Actions on the public fork; no local tools.**
   - The Homebrew install was stopped before it installed anything.
   - The leftovers are kept in place and listed in STATUS.md.
+
+## 2026-12-17: first builds on the fork
+- The forks went live at `qjnbly-ui/rustdesk` and `qjnbly-ui/hbb_common`, branch `n3xra/preset`.
+- Run 1 ([50161944258](https://github.com/qjnbly-ui/rustdesk/actions/runs/50161944258)):
+  - Windows failed. `subosito/flutter-action` v2.12.0 unpacks Flutter with `unzip`, which the current Windows runner no longer has. Fix: install `unzip` with Chocolatey first.
+  - The Mac jobs were cancelled by a newer push ("Enable macOS signing and notarization", made on the fork directly). That push turned on Mac signing and notarization using secrets in the fork.
+- Run 2 ([50187677717](https://github.com/qjnbly-ui/rustdesk/actions/runs/50187677717)):
+  - **Windows x64 built**: installers (MSI and setup exe) and the portable exe.
+  - **Mac Apple Silicon built**: `n3xra-support-1.5.3-macos-aarch64` (dmg).
+  - Mac Intel hung for over 3 hours on `brew install llvm`. Homebrew dropped Intel Macs in September 2026, so it compiles LLVM from source. Fix: on Intel, skip Homebrew's llvm (nothing uses it) and install `create-dmg` from its own repository.
+- The Intel fix is pushed (`8634a1a`), but the workflow had been switched off on the fork, so no run started. Waiting on whoever switched it off.
