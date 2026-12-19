@@ -86,3 +86,11 @@ Without signing, the app still works, but clients see an "unknown publisher" (Wi
 **Tests:** Cover fresh installs and existing configurations on Windows and macOS; preset, override, and no preset; online and offline; restart and upgrade. Confirm the effective server is explained accurately, the prompt is absent when the preset is configured, and a genuinely missing configuration still gets guidance. Verify an end-to-end session and no unintended fallback or server change.
 
 **Build and review:** After the cause and fix are reviewed, build with the existing GitHub Actions workflow, record the commit and artifacts, and test on clean machines. Do not sign, publish, deploy, or install a new build as part of this plan alone.
+
+## Build plan: support mode and password feedback
+
+**Observed:** In One-time help, a permanent password was rejected with "Wrong password". After switching the Mac to Ongoing support, the permanent password login succeeded on retry. The error did not explain that One-time help disables permanent-password access.
+
+**Correction:** Make the support-mode choice and host UI clearly explain which password works in each mode and how to change modes. Replace the misleading failure message with accurate, actionable mode-aware guidance where it can be shown safely; otherwise direct the user to check the host's support mode. Preserve the existing authentication policy and do not expose passwords or weaken access controls.
+
+**Tests:** Verify One-time help rejects permanent-password access with clear guidance while its one-time password still works; verify Ongoing support accepts a correctly configured permanent password; verify an actually wrong password remains a failure. Test switching modes and both Windows and macOS clients.
