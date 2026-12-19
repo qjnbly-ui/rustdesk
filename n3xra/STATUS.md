@@ -73,3 +73,16 @@ To remove all of it: `rm -rf ~/Developer/flutter-3.44.9 ~/Developer/vcpkg ~/Deve
 | Windows signing | Microsoft Trusted Signing, plus Quentin's yes | About $10 a month |
 
 Without signing, the app still works, but clients see an "unknown publisher" (Windows) or "unidentified developer" (Mac) warning.
+
+
+## Build plan: server setup prompt
+
+**Observed:** On the Windows test, the app recorded the N3XRA rendezvous server and had TCP connections to the VM on ports 21116 and 21117, while the ID/Relay fields were blank and the "set up your own server" prompt remained. This is evidence for that test, not proof of the root cause or every connection path.
+
+**Hypothesis to verify:** The preset or effective server may not be represented by the custom-server option used by the prompt and fields. Trace the actual N3XRA build's preset, configuration precedence, effective endpoint, field values, and prompt predicate before changing behavior.
+
+**Implementation:** Make the UI distinguish the built-in preset, an explicit override, and no configured server. Base setup guidance on the effective configuration, not simply live traffic. Preserve meaningful offline and misconfiguration feedback. Do not change the server address, public key, relay settings, or security behavior as part of this UI fix.
+
+**Tests:** Cover fresh installs and existing configurations on Windows and macOS; preset, override, and no preset; online and offline; restart and upgrade. Confirm the effective server is explained accurately, the prompt is absent when the preset is configured, and a genuinely missing configuration still gets guidance. Verify an end-to-end session and no unintended fallback or server change.
+
+**Build and review:** After the cause and fix are reviewed, build with the existing GitHub Actions workflow, record the commit and artifacts, and test on clean machines. Do not sign, publish, deploy, or install a new build as part of this plan alone.
